@@ -643,6 +643,28 @@ class Models:
         # the play models themselves; off by default.
         models.play_nn_only = conf.getboolean('cardplay', 'play_nn_only', fallback=False)
         models.opponent_binfo_model = opponent_binfo_model
+        # Optional pure Python + ONNX card-play backend (bridge-bot / cardbot-framework); off by default.
+        models.use_cardbot = conf.getboolean('cardbot', 'use_cardbot', fallback=False)
+        models.cardbot = None
+        if models.use_cardbot:
+            from cardbot import CardbotConfig, CardbotEngine
+            cb_cfg = CardbotConfig(
+                fast_suit=conf.get('cardbot', 'fast_suit', fallback='models/onnx/cardbot_fast_suit.onnx'),
+                fast_nt=conf.get('cardbot', 'fast_nt', fallback='models/onnx/cardbot_fast_nt.onnx'),
+                belief_suit=conf.get('cardbot', 'belief_suit', fallback='models/onnx/cardbot_belief_suit.onnx'),
+                belief_nt=conf.get('cardbot', 'belief_nt', fallback='models/onnx/cardbot_belief_nt.onnx'),
+                worlds=conf.getint('cardbot', 'worlds', fallback=200),
+                pool=conf.getint('cardbot', 'pool', fallback=6),
+                auc_weight=conf.getfloat('cardbot', 'auc_weight', fallback=0.45),
+                belief_weight=conf.getfloat('cardbot', 'belief_weight', fallback=0.25),
+                suit_belief_temp=conf.getfloat('cardbot', 'suit_belief_temp', fallback=2.0),
+                nt_belief_temp=conf.getfloat('cardbot', 'nt_belief_temp', fallback=1.0),
+                policy_blend=conf.getfloat('cardbot', 'policy_blend', fallback=0.04),
+                overrule_z=conf.getfloat('cardbot', 'overrule_z', fallback=-1.0),
+                overrule_margin=conf.getfloat('cardbot', 'overrule_margin', fallback=0.05),
+                ort_threads=conf.getint('cardbot', 'ort_threads', fallback=1),
+            )
+            models.cardbot = CardbotEngine(cb_cfg, base_path=base_path)
         return models
 
     @property
