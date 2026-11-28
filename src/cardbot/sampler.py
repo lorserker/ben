@@ -1,6 +1,7 @@
 """Exact dynamic-programming hidden-hand sampler for Bridge (pure NumPy).
 
-Matches cardbot::HiddenDeal<13> and bridge::BridgeSampler:
+Matches cardbot::HiddenDeal<13> (https://github.com/frigoow/cardbot-framework)
+and bridge::BridgeSampler (https://github.com/frigoow/bridge-bot):
   - Ply 0 (3 hidden seats, no voids): vectorized uniform 3-seat deal.
   - Ply >= 1 (2 hidden seats, with exact voids): O(N * 14) 2-seat DP for exact
     deal counts, exact per-card marginals, exact enumeration when few worlds

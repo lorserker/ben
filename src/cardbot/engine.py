@@ -1,5 +1,9 @@
 """Pure Python + ONNX card-play engine (bridge-bot / cardbot-framework) for BEN.
 
+Source, benchmarks & model training (Apache-2.0):
+  - https://github.com/frigoow/bridge-bot
+  - https://github.com/frigoow/cardbot-framework
+
 Drop-in optional card-play backend using:
   - Distilled FastPolicy MLP (suit & NT ONNX, ~1.7 MB each)
   - Play-history GRU BeliefNet (suit & NT ONNX, ~7.4 MB each)

@@ -1,6 +1,7 @@
 """Canonical 585-dim Bridge state & 66-dim play-history encoder for cardbot ONNX models.
 
-Matches bridge-bot's C++ BridgeSuitAucEncoder / BridgeNtAucEncoder bit-for-bit:
+Matches bridge-bot's C++ BridgeSuitAucEncoder / BridgeNtAucEncoder bit-for-bit
+(https://github.com/frigoow/bridge-bot, cpp/bridge/encoder.cpp):
   - Suits (internal): 0=C, 1=D, 2=H, 3=S; strain: 0..3=suit trump, 4=NT
   - Ranks (internal): 0=2, 1=3, ..., 12=A
   - Card (internal):  suit * 13 + rank (0..51)

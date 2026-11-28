@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Download the 4 pretrained cardbot ONNX card-play models (~18.5 MB total, Apache-2.0) into models/onnx/."""
+"""Download the 4 pretrained cardbot ONNX card-play models (~18.5 MB total, Apache-2.0) into models/onnx/.
+
+Trained from scratch via self-play in https://github.com/frigoow/bridge-bot
+using https://github.com/frigoow/cardbot-framework.
+"""
 
 from __future__ import annotations
 
