@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -199,8 +200,7 @@ class CardbotEngine:
             if not os.path.exists(full):
                 raise FileNotFoundError(
                     f"Cardbot ONNX model not found: {full}\n"
-                    "Download the 4 cardbot ONNX models with:\n"
-                    "  python scripts/download_cardbot_models.py"
+                    "The 4 cardbot models ship in models/onnx/cardbot_*.onnx; check the [cardbot] paths in the config"
                 )
             return ort.InferenceSession(full, sess_options=sess_opts, providers=["CPUExecutionProvider"])
 
@@ -335,7 +335,26 @@ class CardbotEngine:
             ll += np.asarray(seat_ll, dtype=np.float64)
         return ll
 
-    def _choose_card(
+    def _choose_card(self, *, contract: str, is_decl_vuln: bool, seat_nesw: int, sample_hands_for_review: int = 20, **kwargs: Any) -> CardResp:
+        """Cardbot's own pick: its expected raw score per card blended with FastPolicy (no IMP/MP)."""
+        ev = self._evaluate(contract=contract, is_decl_vuln=is_decl_vuln, seat_nesw=seat_nesw, **kwargs)
+        if ev.fallback is not None:
+            return ev.fallback
+        return self._pick_from_eval(ev, contract=contract, is_decl_vuln=is_decl_vuln, seat_nesw=seat_nesw, sample_hands_for_review=sample_hands_for_review)
+
+    def _fallback_resp(self, c52: int, insta: float, msg: str, quality: float) -> CardResp:
+        return CardResp(
+            card=Card.from_code(c52),
+            candidates=[CandidateCard(card=Card.from_code(c52), insta_score=insta, msg=msg)],
+            samples=[],
+            shape=-1,
+            hcp=-1,
+            quality=quality,
+            who="Cardbot",
+            claim=-1,
+        )
+
+    def _evaluate(
         self,
         *,
         seat_nesw: int,
@@ -353,8 +372,14 @@ class CardbotEngine:
         sampler: Any,
         dds: Any,
         rng: np.random.Generator,
-        sample_hands_for_review: int = 20,
-    ) -> CardResp:
+    ) -> SimpleNamespace:
+        """Sample, weight and double-dummy solve cardbot's worlds for the seat to play.
+
+        Returns a namespace with dd_solved ({BEN card52: [tricks for the side to play, per world]}),
+        weights (per world, summing to 1), fast_probs (FastPolicy, per legal card), and the
+        state the own pick needs. fallback is a ready CardResp when there is nothing to solve
+        (a singleton, no consistent world, or a failed solve); dd_solved is then None.
+        """
         level, ben_strain_i, cb_strain, doubled, declarer_nesw = _parse_contract_meta(contract)
         dummy_nesw = (declarer_nesw + 2) & 3
 
@@ -375,16 +400,7 @@ class CardbotEngine:
 
         if len(legal_cb) == 1:
             c52 = cb_card_to_ben(legal_cb[0])
-            return CardResp(
-                card=Card.from_code(c52),
-                candidates=[CandidateCard(card=Card.from_code(c52), insta_score=1.0, msg="Cardbot singleton")],
-                samples=[],
-                shape=-1,
-                hcp=-1,
-                quality=1.0,
-                who="Cardbot",
-                claim=-1,
-            )
+            return SimpleNamespace(fallback=self._fallback_resp(c52, 1.0, "Cardbot singleton", 1.0), dd_solved=None)
 
         history, cur_seats, cur_cards, void_suits, played_by_seat, tricks_ns, tricks_ew, leader_nesw = _reconstruct_play(
             declarer_nesw=declarer_nesw,
@@ -485,16 +501,7 @@ class CardbotEngine:
         if not worlds:
             # Extremely rare fallback (e.g. impossible void state): play FastPolicy argmax
             c52 = cb_card_to_ben(legal_cb[prior_i])
-            return CardResp(
-                card=Card.from_code(c52),
-                candidates=[CandidateCard(card=Card.from_code(c52), insta_score=float(fast_probs[prior_i]), msg="Cardbot FastPolicy")],
-                samples=[],
-                shape=-1,
-                hcp=-1,
-                quality=0.0,
-                who="Cardbot",
-                claim=-1,
-            )
+            return SimpleNamespace(fallback=self._fallback_resp(c52, float(fast_probs[prior_i]), "Cardbot FastPolicy", 0.0), dd_solved=None)
 
         # 3. Multiplicity-preserving deduplication for belief-weighted proposals
         log_mult: np.ndarray | None = None
@@ -571,17 +578,47 @@ class CardbotEngine:
 
         if not dd_solved:
             c52 = cb_card_to_ben(legal_cb[prior_i])
-            return CardResp(
-                card=Card.from_code(c52),
-                candidates=[CandidateCard(card=Card.from_code(c52), insta_score=float(fast_probs[prior_i]), msg="Cardbot FastPolicy")],
-                samples=[],
-                shape=-1,
-                hcp=-1,
-                quality=0.0,
-                who="Cardbot",
-                claim=-1,
-            )
+            return SimpleNamespace(fallback=self._fallback_resp(c52, float(fast_probs[prior_i]), "Cardbot FastPolicy", 0.0), dd_solved=None)
 
+        quality = float(np.exp(np.clip(float(auc_top @ wts) / max(1, len(hsamp.hidden_seats)), -40.0, 0.0))) if do_auc else 1.0
+        return SimpleNamespace(
+            fallback=None,
+            dd_solved=dd_solved,
+            weights=wts,
+            worlds=worlds,
+            auc_top=auc_top,
+            legal_cb=legal_cb,
+            fast_probs=fast_probs,
+            prior_i=prior_i,
+            enumerated=enumerated,
+            n_plies=n_plies,
+            level=level,
+            declarer_nesw=declarer_nesw,
+            tricks_ns=tricks_ns,
+            tricks_ew=tricks_ew,
+            quality=quality,
+        )
+
+    def review_samples(self, ev: SimpleNamespace, n: int) -> list[str]:
+        """The first n worlds as BEN's review sample lines: hands N E S W - auction likelihood, weight."""
+        n_rev = min(max(0, int(n)), len(ev.worlds))
+        return [
+            f"{_mask_to_pbn(ev.worlds[k][0])} {_mask_to_pbn(ev.worlds[k][1])} {_mask_to_pbn(ev.worlds[k][2])} {_mask_to_pbn(ev.worlds[k][3])} - {float(np.exp(np.clip(ev.auc_top[k], -40.0, 0.0))):.5f} {float(ev.weights[k]):.5f}"
+            for k in range(n_rev)
+        ]
+
+    def _pick_from_eval(self, ev: SimpleNamespace, *, contract: str, is_decl_vuln: bool, seat_nesw: int, sample_hands_for_review: int) -> CardResp:
+        dd_solved = ev.dd_solved
+        wts = ev.weights
+        worlds = ev.worlds
+        legal_cb = ev.legal_cb
+        fast_probs = ev.fast_probs
+        prior_i = ev.prior_i
+        enumerated = ev.enumerated
+        n_plies = ev.n_plies
+        level = ev.level
+        declarer_nesw = ev.declarer_nesw
+        tricks_ns, tricks_ew = ev.tricks_ns, ev.tricks_ew
         nw = len(worlds)
         nm = len(legal_cb)
         decl_team = declarer_nesw & 1
@@ -656,20 +693,13 @@ class CardbotEngine:
             for i in ranked
         ]
 
-        n_rev = min(max(0, int(sample_hands_for_review)), nw)
-        samples = [
-            f"{_mask_to_pbn(worlds[k][0])} {_mask_to_pbn(worlds[k][1])} {_mask_to_pbn(worlds[k][2])} {_mask_to_pbn(worlds[k][3])} - {float(np.exp(np.clip(auc_top[k], -40.0, 0.0))):.5f} {float(wts[k]):.5f}"
-            for k in range(n_rev)
-        ]
-        quality = float(np.exp(np.clip(float(auc_top @ wts) / max(1, len(hsamp.hidden_seats)), -40.0, 0.0))) if do_auc else 1.0
-
         return CardResp(
             card=Card.from_code(cb_card_to_ben(legal_cb[chosen_i])),
             candidates=candidates,
-            samples=samples,
+            samples=self.review_samples(ev, sample_hands_for_review),
             shape=-1,
             hcp=-1,
-            quality=quality,
+            quality=ev.quality,
             who="Cardbot",
             claim=-1,
         )
@@ -708,7 +738,20 @@ class CardbotEngine:
         current_trick52: list[int],
         tricks52: list[list[int]],
     ) -> CardResp:
-        """BEN CardPlayer.play_card entry point."""
+        """Cardbot's own pick for BEN's CardPlayer (raw-score expectation, no IMP/MP)."""
+        args = self._play_args(card_player, current_trick52, tricks52)
+        return self._choose_card(**args, sample_hands_for_review=getattr(card_player, "sample_hands_for_review", 20))
+
+    def evaluate_play(
+        self,
+        card_player: Any,
+        current_trick52: list[int],
+        tricks52: list[list[int]],
+    ) -> SimpleNamespace:
+        """Cardbot's solved worlds for BEN's CardPlayer to score as IMPs or matchpoints (see _evaluate)."""
+        return self._evaluate(**self._play_args(card_player, current_trick52, tricks52))
+
+    def _play_args(self, card_player: Any, current_trick52: list[int], tricks52: list[list[int]]) -> dict:
         ctx = getattr(card_player, "_cardbot_ctx", None)
         if ctx is not None:
             auction, vuln, rng = ctx
@@ -737,7 +780,7 @@ class CardbotEngine:
             dummy_mask = pub_mask
             decl_mask = 0
 
-        return self._choose_card(
+        return dict(
             seat_nesw=seat_nesw,
             contract=contract,
             is_decl_vuln=bool(card_player.is_decl_vuln),
@@ -753,5 +796,4 @@ class CardbotEngine:
             sampler=card_player.sampler,
             dds=card_player.dds,
             rng=rng,
-            sample_hands_for_review=getattr(card_player, "sample_hands_for_review", 20),
         )

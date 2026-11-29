@@ -8,8 +8,17 @@ Combines a distilled FastPolicy MLP (1.7 MB/strain) and a play-history GRU
 BeliefNet (7.4 MB/strain) with exact dynamic-programming hidden-hand sampling
 (bdraw + multiplicity-preserving deduplication), BEN's bidder/bidinfo models,
 and BEN's double-dummy solver. Zero C++ compilation required.
+
+cardbot_role is importable without onnxruntime; the engine loads on first use.
 """
 
-from cardbot.engine import CardbotConfig, CardbotEngine
+from cardbot.role import cardbot_role
 
-__all__ = ["CardbotConfig", "CardbotEngine"]
+__all__ = ["CardbotConfig", "CardbotEngine", "cardbot_role"]
+
+
+def __getattr__(name):
+    if name in ("CardbotConfig", "CardbotEngine"):
+        from cardbot import engine
+        return getattr(engine, name)
+    raise AttributeError(name)

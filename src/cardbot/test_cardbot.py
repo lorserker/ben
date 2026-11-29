@@ -125,9 +125,32 @@ def test_encoder_shapes() -> None:
     assert st[553] == 1.0  # decl vul
 
 
+def test_cardbot_role() -> None:
+    from types import SimpleNamespace
+    from cardbot.role import cardbot_role
+
+    def models(**kw):
+        base = dict(cardbot=object(), cardbot_use_declaring=True, cardbot_use_defending=False,
+                    cardbot_own_pick=False, cardbot_start_trick=2, cardbot_stop_trick=8,
+                    cardbot_ben_dd_declaring=True, cardbot_ben_dd_defending=False)
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    m = models()
+    assert cardbot_role(m, 3, 1) == 'blend'           # declarer, trick 2
+    assert cardbot_role(m, 1, 7) == 'blend'           # dummy, trick 8 (last one on)
+    assert cardbot_role(m, 3, 0) is None              # trick 1: before cardbot_start_trick
+    assert cardbot_role(m, 3, 8) is None              # trick 9: after cardbot_stop_trick
+    assert cardbot_role(m, 0, 3) is None              # defender, defending off
+    assert cardbot_role(models(cardbot_use_defending=True), 2, 3) == 'alone'
+    assert cardbot_role(models(cardbot_own_pick=True), 3, 3) == 'own'
+    assert cardbot_role(models(cardbot=None), 3, 3) is None   # engine not loaded
+
+
 if __name__ == "__main__":
     test_card_and_suit_roundtrip()
     test_trick_winner()
     test_sampler_counts_marginals_and_weighted_draw()
     test_encoder_shapes()
+    test_cardbot_role()
     print("All cardbot unit tests passed!")

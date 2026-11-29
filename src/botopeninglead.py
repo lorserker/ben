@@ -103,7 +103,8 @@ class BotLead:
         print("=" * 50)
 
     def find_opening_lead(self, auction, aceking):
-        if getattr(self.models, 'use_cardbot', False):
+        if getattr(self.models, 'cardbot_use_lead', False):
+            # Cardbot's own lead (raw-score pick, no IMP/MP); off unless [cardbot] cardbot_use_lead
             return self.models.cardbot.find_opening_lead(self, auction, aceking)
         # Validate input
         # We should check that auction match, that we are on lead

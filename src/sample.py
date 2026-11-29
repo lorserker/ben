@@ -17,6 +17,7 @@ from colorama import Fore, Back, Style, init
 from objects import Card
 from openinglead.openinglead import validate_lead
 from nn.timing import ModelTimer
+from cardbot.role import cardbot_role
 import itertools
 import sample_jit
 import re
@@ -1303,12 +1304,15 @@ class Sample:
         if self.verbose:
             print(f"Called init_rollout_states {self.sample_hands_play} - Contract {bidding.get_contract(auction)} - Player {player_i}")
 
-        if getattr(models, 'use_cardbot', False):
-            # Cardbot runs its own BeliefNet DP sampler + auction scoring inside CardPlayer.play_card().
+        role = cardbot_role(models, player_i, trick_i)
+        if role is not None:
+            # Cardbot samples its own worlds (BeliefNet DP sampler + auction scoring) in CardPlayer.play_card()
             card_players[player_i]._cardbot_ctx = (auction, vuln, rng)
-            dummy_states = [np.zeros((1, 13, 298), dtype=np.int8) for _ in range(4)]
-            ones = np.ones(1, dtype=np.float32)
-            return dummy_states, ones, -1, -1, 1.0, ones, ones, ones, ones, ones, []
+            if role != 'blend':
+                # Nothing reads BEN's samples for this card: skip drawing them
+                dummy_states = [np.zeros((1, 13, 298), dtype=np.int8) for _ in range(4)]
+                ones = np.ones(1, dtype=np.float32)
+                return dummy_states, ones, -1, -1, 1.0, ones, ones, ones, ones, ones, []
 
         # Generate samples
         with ModelTimer.time_call('sampling_play'):

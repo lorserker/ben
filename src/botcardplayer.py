@@ -19,6 +19,7 @@ from alphamju.alphamju import alphamju
 from util import hand_to_str, follow_suit, calculate_seed, symbols
 from colorama import Fore, init
 from nn.timing import ModelTimer
+from cardbot.role import cardbot_role
 init()
 class CardPlayer:
 
@@ -150,7 +151,8 @@ class CardPlayer:
         self.pimc.set_shape_constraints(min_values1, max_values1, min_values3, max_values3, quality)
 
     def check_pimc_constraints(self, trick_i, players_states, quality):
-        if getattr(self.models, 'use_cardbot', False):
+        if cardbot_role(self.models, self.player_i, trick_i) is not None:
+            # Cardbot plays this card; PIMC/ACE are not used for this side (models_tf2 refuses both)
             self.pimc_declaring = False
             self.pimc_defending = False
             return
@@ -297,9 +299,40 @@ class CardPlayer:
 
         return None, card_resp_alphamju
 
+    def play_card_cardbot(self, role, trick_i, leader_i, current_trick52, tricks52, players_states, quality, probability_of_occurence, shown_out_suits, play_status):
+        """Cardbot as a play engine: its own worlds, scored by BEN as IMPs or matchpoints.
+
+        role 'alone': cardbot's worlds decide (BEN drew no samples for this card).
+        role 'blend': merged with BEN's own DD result as PIMC is, cardbot weighing cardbot_weight.
+        The card is then chosen as after PIMC: claims, NN tie-breaks and carding included.
+        """
+        with ModelTimer.time_call('cardbot'):
+            ev = self.models.cardbot.evaluate_play(self, current_trick52, tricks52)
+        if ev.fallback is not None:
+            return ev.fallback
+        # Cardbot's worlds are far from equally likely: always weigh them, the making chance too
+        cardbot_cards, claims = self.score_dd_solved(ev.dd_solved, ev.weights, True, weighted_make=True)
+        if self.verbose:
+            print("Cardbot result:")
+            print("\n".join(f"{Card.from_code(k)}: {v}" for k, v in cardbot_cards.items()))
+        card_scores_nn = self.next_card_softmax(trick_i)
+        samples = self.models.cardbot.review_samples(ev, self.sample_hands_for_review)
+        if role == 'blend':
+            dd_resp_cards, claims = self.get_cards_dd_evaluation(trick_i, leader_i, tricks52, current_trick52, players_states, probability_of_occurence, quality)
+            merged = self.merge_candidate_cards(cardbot_cards, dd_resp_cards, "Cardbot", self.models.cardbot_weight, quality)
+            engine = "Cardbot-BEN"
+        else:
+            merged = {card: (*values[:3], f"Cardbot|{values[0]:.2f} {values[1]:.2f} {values[2]:.2f}") for card, values in cardbot_cards.items()}
+            quality = ev.quality
+            engine = "Cardbot"
+        return self.pick_card_after_pimc_eval(trick_i, leader_i, current_trick52, tricks52, players_states, merged, None, quality, samples, play_status, self.missing_cards, claims, shown_out_suits, card_scores_nn, engine=engine)
+
     def play_card(self, trick_i, leader_i, current_trick52, tricks52, players_states, worlds, bidding_scores, quality, probability_of_occurence, shown_out_suits, play_status, lead_scores, play_scores, logical_play_scores, discard_scores, features):
-        if getattr(self.models, 'use_cardbot', False):
+        role = cardbot_role(self.models, self.player_i, trick_i)
+        if role == 'own':
             return self.models.cardbot.play_card(self, trick_i, leader_i, current_trick52, tricks52)
+        if role is not None:
+            return self.play_card_cardbot(role, trick_i, leader_i, current_trick52, tricks52, players_states, quality, probability_of_occurence, shown_out_suits, play_status)
         #print(f'{Fore.YELLOW}Play card for player {self.player_i}{Fore.RESET}')
         t_start = time.time()
         samples = []
@@ -517,7 +550,21 @@ class CardPlayer:
             print("Samples:", n_samples, " Solving:",len(hands_pbn))
         
         dd_solved = self.dds.solve(self.strain_i, leader_i, current_trick52, hands_pbn, 3, purpose="play")
-        
+        result = self.score_dd_solved(dd_solved, probabilities_list, use_probability)
+        if self.verbose:
+            print(f'dds took: {(time.time() - t_start):0.4f}')
+        return result
+
+    def score_dd_solved(self, dd_solved, probabilities_list, use_probability, weighted_make=False):
+        """Expected tricks, IMP/MP score and making chance per card from DD results.
+
+        dd_solved maps each card to the tricks this side takes on every world, the worlds
+        weighted by probabilities_list (summing to 1) when use_probability. Shared by BEN's own
+        samples and by other engines that solve their own worlds (cardbot), so every engine
+        is scored the same way for IMPs and matchpoints. weighted_make: weigh the making
+        chance too, for engines whose worlds are far from equally likely.
+        Returns ({card: (tricks, score, p_make, msg)}, (claim_cards, max_tricks)).
+        """
         # if defending the target is another
         level = int(self.contract[0])
         if self.player_i % 2 == 1:
@@ -534,7 +581,11 @@ class CardPlayer:
         else:
             card_tricks = self.dds.expected_tricks_dds(dd_solved)
         #print(card_tricks)
-        making = self.dds.p_made_target(tricks_needed)(dd_solved)
+        if weighted_make and use_probability:
+            probs = [float(p) for p in probabilities_list]
+            making = {card: round(sum(p for p, x in zip(probs, values) if x >= tricks_needed), 3) for card, values in dd_solved.items()}
+        else:
+            making = self.dds.p_made_target(tricks_needed)(dd_solved)
 
         if self.verbose:
             print(f"Making probability (p_make with tricks_needed={tricks_needed}):")
@@ -586,8 +637,6 @@ class CardPlayer:
             if self.verbose:
                 print(f'{deck52.decode_card(key)} {card_tricks[key]:0.3f} {card_ev[key]:5.2f} {making[key]:0.2f}')
 
-        if self.verbose:
-            print(f'dds took: {(time.time() - t_start):0.4f}')
         return card_result, (claim_cards, max_value)
     
     
@@ -881,7 +930,7 @@ class CardPlayer:
             print("Trump adjust", trump_adjust)
         return trump_adjust
 
-    def pick_card_after_pimc_eval(self, trick_i, leader_i, current_trick, tricks52,  players_states, card_dd, bidding_scores, quality, samples, play_status, missing_cards, claim, shown_out_suits, card_scores_nn):
+    def pick_card_after_pimc_eval(self, trick_i, leader_i, current_trick, tricks52,  players_states, card_dd, bidding_scores, quality, samples, play_status, missing_cards, claim, shown_out_suits, card_scores_nn, engine=None):
         bad_play = []
         claim_cards, claim_tricks = claim
         if claim_cards :
@@ -978,7 +1027,9 @@ class CardPlayer:
             for i in range(len(candidate_cards)):
                 print(candidate_cards[i].card, f"{candidate_cards[i].insta_score:.3f}", candidate_cards[i].expected_tricks_dd, round(5 * candidate_cards[i].p_make_contract, 1), int(candidate_cards[i].expected_tricks_dd * 10) / 10)
 
-        if self.models.matchpoint:
+        if engine is not None:
+            who = f"{engine}-{'MP' if self.models.matchpoint else 'IMP'}"
+        elif self.models.matchpoint:
             if self.models.pimc_ben_dd_declaring or self.models.pimc_ben_dd_defending:
                 who = "PIMC-BEN-MP"
             else:
@@ -988,7 +1039,7 @@ class CardPlayer:
                 who = "PIMC-BEN-IMP"
             else:
                 who = "BEN-IMP"
-            
+
         right_card, who = carding.select_right_card_for_play(candidate_cards, self.get_random_generator(), self.contract, self.models, self.hand_str, self.public_hand_str, self.player_i, tricks52, current_trick, missing_cards, play_status, who, claim_cards,self.verbose)
         best_card_resp = CardResp(
             card=right_card,
