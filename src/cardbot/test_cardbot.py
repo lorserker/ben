@@ -147,10 +147,36 @@ def test_cardbot_role() -> None:
     assert cardbot_role(models(cardbot=None), 3, 3) is None   # engine not loaded
 
 
+def test_fast_scores_nn() -> None:
+    from types import SimpleNamespace
+    import deck52
+    from cardbot.engine import CardbotEngine
+    from cardbot.encoder import ben_card_to_cb
+
+    # Two spade pips (2S=12, 3S=11 in BEN52) + AS (0 in BEN52)
+    ev = SimpleNamespace(
+        legal_cb=[ben_card_to_cb(0), ben_card_to_cb(11), ben_card_to_cb(12)],
+        fast_probs=np.array([0.6, 0.25, 0.15], dtype=np.float32),
+    )
+    s32 = CardbotEngine.fast_scores_nn(None, ev, 32)
+    assert s32.shape == (32,)
+    assert abs(float(s32[deck52.card52to32(0)]) - 0.6) < 1e-6
+    # Both pips collapse into the same 32-card pip slot and sum to 0.40
+    assert abs(float(s32[deck52.card52to32(11)]) - 0.40) < 1e-6
+    assert abs(float(s32.sum()) - 1.0) < 1e-6
+
+    s52 = CardbotEngine.fast_scores_nn(None, ev, 52)
+    assert s52.shape == (52,)
+    assert abs(float(s52[0]) - 0.6) < 1e-6
+    assert abs(float(s52[11]) - 0.25) < 1e-6
+    assert abs(float(s52[12]) - 0.15) < 1e-6
+
+
 if __name__ == "__main__":
     test_card_and_suit_roundtrip()
     test_trick_winner()
     test_sampler_counts_marginals_and_weighted_draw()
     test_encoder_shapes()
     test_cardbot_role()
+    test_fast_scores_nn()
     print("All cardbot unit tests passed!")

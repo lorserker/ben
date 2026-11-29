@@ -315,7 +315,10 @@ class CardPlayer:
         if self.verbose:
             print("Cardbot result:")
             print("\n".join(f"{Card.from_code(k)}: {v}" for k, v in cardbot_cards.items()))
-        card_scores_nn = self.next_card_softmax(trick_i)
+        if role == 'alone':
+            card_scores_nn = self.models.cardbot.fast_scores_nn(ev, self.models.n_cards_play)
+        else:
+            card_scores_nn = self.next_card_softmax(trick_i)
         samples = self.models.cardbot.review_samples(ev, self.sample_hands_for_review)
         if role == 'blend':
             dd_resp_cards, claims = self.get_cards_dd_evaluation(trick_i, leader_i, tricks52, current_trick52, players_states, probability_of_occurence, quality)

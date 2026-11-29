@@ -607,6 +607,15 @@ class CardbotEngine:
             for k in range(n_rev)
         ]
 
+    def fast_scores_nn(self, ev: SimpleNamespace, n_cards_play: int) -> np.ndarray:
+        """Map cardbot's 52-card FastPolicy probabilities onto BEN's n_cards_play (32 or 52) index."""
+        scores = np.zeros(n_cards_play, dtype=np.float32)
+        for cb_c, p in zip(ev.legal_cb, ev.fast_probs):
+            c52 = cb_card_to_ben(cb_c)
+            idx = deck52.card52to32(c52) if n_cards_play == 32 else c52
+            scores[idx] += float(p)
+        return scores
+
     def _pick_from_eval(self, ev: SimpleNamespace, *, contract: str, is_decl_vuln: bool, seat_nesw: int, sample_hands_for_review: int) -> CardResp:
         dd_solved = ev.dd_solved
         wts = ev.weights
@@ -705,13 +714,23 @@ class CardbotEngine:
         )
 
     def find_opening_lead(self, bot_lead: Any, auction: list[str], aceking: Any) -> CardResp:
-        """BEN BotLead.find_opening_lead entry point."""
+        """Cardbot's own opening lead (raw-score expectation, no IMP/MP)."""
+        return self._choose_card(
+            **self._lead_args(bot_lead, auction),
+            sample_hands_for_review=getattr(bot_lead.models, "sample_hands_for_review", 20),
+        )
+
+    def evaluate_lead(self, bot_lead: Any, auction: list[str]) -> SimpleNamespace:
+        """Cardbot's solved worlds for BEN's BotLead to score as IMPs or matchpoints (see _evaluate)."""
+        return self._evaluate(**self._lead_args(bot_lead, auction))
+
+    def _lead_args(self, bot_lead: Any, auction: list[str]) -> dict:
         contract = bidding.get_contract(auction)
         declarer_nesw = _NESW.index(contract[-1])
         is_decl_vuln = bool(bot_lead.vuln[declarer_nesw % 2])
         own_mask = _ben_hand52_to_mask(bot_lead.hand52)
         rng = bot_lead.get_random_generator()
-        return self._choose_card(
+        return dict(
             seat_nesw=int(bot_lead.seat),
             contract=contract,
             is_decl_vuln=is_decl_vuln,
@@ -727,7 +746,6 @@ class CardbotEngine:
             sampler=bot_lead.sampler,
             dds=bot_lead.dds,
             rng=rng,
-            sample_hands_for_review=getattr(bot_lead.models, "sample_hands_for_review", 20),
         )
 
     def play_card(
