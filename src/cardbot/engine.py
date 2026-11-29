@@ -1,0 +1,757 @@
+"""Pure Python + ONNX card-play engine (bridge-bot / cardbot-framework) for BEN.
+
+Source, benchmarks & model training (Apache-2.0):
+  - https://github.com/frigoow/bridge-bot
+  - https://github.com/frigoow/cardbot-framework
+
+Drop-in optional card-play backend using:
+  - Distilled FastPolicy MLP (suit & NT ONNX, ~1.7 MB each)
+  - Play-history GRU BeliefNet (suit & NT ONNX, ~7.4 MB each)
+  - Exact DP hidden-hand sampler with BeliefNet proposal sampling (bdraw + dedup)
+  - BEN's own bidder & bidinfo models (works with ONNX or TF2 bidding systems)
+  - BEN's own DDSolver (dds3 or bridge-solver)
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import onnxruntime as ort
+
+import binary
+import deck52
+import scoring
+from bidding import bidding
+from objects import CandidateCard, Card, CardResp
+
+from cardbot.encoder import (
+    K_CARDS,
+    K_NT,
+    ben_card_to_cb,
+    ben_strain_to_cb,
+    canon_card,
+    cb_card_to_ben,
+    encode_state,
+    trick_winner_idx,
+)
+from cardbot.sampler import HiddenSampler
+
+_RANKS_PBN = "23456789TJQKA"
+_NESW = "NESW"
+
+# Precompute cb_card (0=2C..51=AS) -> BEN 52-card code (0=AS..51=2C)
+_CB_TO_BEN52 = np.array([cb_card_to_ben(c) for c in range(K_CARDS)], dtype=np.int32)
+_LUT_CACHE: dict[int, np.ndarray] = {}
+
+
+def _cb_to_ben_lut(n_cards: int) -> np.ndarray:
+    lut = _LUT_CACHE.get(n_cards)
+    if lut is None:
+        cps = n_cards // 4
+        lut = np.array([(int(c52) // 13) * cps + min(int(c52) % 13, cps - 1) for c52 in _CB_TO_BEN52], dtype=np.int32)
+        _LUT_CACHE[n_cards] = lut
+    return lut
+
+
+@dataclass
+class CardbotConfig:
+    fast_suit: str = "models/onnx/cardbot_fast_suit.onnx"
+    fast_nt: str = "models/onnx/cardbot_fast_nt.onnx"
+    belief_suit: str = "models/onnx/cardbot_belief_suit.onnx"
+    belief_nt: str = "models/onnx/cardbot_belief_nt.onnx"
+    worlds: int = 200
+    pool: int = 6
+    auc_weight: float = 0.45
+    belief_weight: float = 0.25
+    suit_belief_temp: float = 2.0
+    nt_belief_temp: float = 1.0
+    policy_blend: float = 0.04
+    overrule_z: float = -1.0
+    overrule_margin: float = 0.05
+    ort_threads: int = 1
+
+
+def _mask_to_pbn(mask: int) -> str:
+    """Format a 52-bit cardbot hand mask as PBN 'S.H.D.C' (high to low)."""
+    suits = []
+    for cb_suit in (3, 2, 1, 0):  # S, H, D, C
+        bits = (mask >> (cb_suit * 13)) & 0x1FFF
+        if not bits:
+            suits.append("")
+            continue
+        chars = []
+        for r in range(12, -1, -1):
+            if (bits >> r) & 1:
+                chars.append(_RANKS_PBN[r])
+        suits.append("".join(chars))
+    return ".".join(suits)
+
+
+def _masks_to_ben_hands(masks: list[int], n_cards_bidding: int) -> np.ndarray:
+    """Convert a list of 52-bit cardbot hand masks into BEN [N, n_cards_bidding] float32 hands."""
+    n = len(masks)
+    out = np.zeros((n, n_cards_bidding), dtype=np.float32)
+    lut = _cb_to_ben_lut(n_cards_bidding)
+    for i, m in enumerate(masks):
+        mm = int(m)
+        while mm:
+            lsb = mm & -mm
+            c = lsb.bit_length() - 1
+            out[i, lut[c]] += 1.0
+            mm ^= lsb
+    return out
+
+
+def _ben_hand52_to_mask(hand52: np.ndarray) -> int:
+    """Convert BEN 52-element binary hand vector to a 52-bit cardbot mask."""
+    flat = np.asarray(hand52).reshape(52)
+    mask = 0
+    for c52 in np.flatnonzero(flat > 0):
+        mask |= 1 << ben_card_to_cb(int(c52))
+    return mask
+
+
+def _parse_contract_meta(contract: str) -> tuple[int, int, int, int, int]:
+    """Return (level, ben_strain_i, cb_strain, doubled, declarer_nesw)."""
+    level = int(contract[0])
+    ben_strain_i = bidding.get_strain_i(contract)
+    cb_strain = ben_strain_to_cb(ben_strain_i)
+    doubled = 2 if "XX" in contract else (1 if "X" in contract else 0)
+    declarer_nesw = _NESW.index(contract[-1])
+    return level, ben_strain_i, cb_strain, doubled, declarer_nesw
+
+
+def _reconstruct_play(
+    *,
+    declarer_nesw: int,
+    cb_strain: int,
+    tricks52: list[list[int]],
+    current_trick52: list[int],
+) -> tuple[list[tuple[int, int, int, int]], list[int], list[int], list[int], list[int], int, int, int]:
+    """Reconstruct exact cardbot play history, voids, played masks, and trick counts from BEN tricks52."""
+    history: list[tuple[int, int, int, int]] = []
+    void_suits = [0, 0, 0, 0]
+    played_by_seat = [0, 0, 0, 0]
+    tricks_ns = 0
+    tricks_ew = 0
+
+    leader = (declarer_nesw + 1) & 3  # LHO always leads trick 0
+    for tr52 in tricks52:
+        cb_cards = [ben_card_to_cb(int(c)) for c in tr52]
+        led_suit = cb_cards[0] // 13
+        for pos, cb_c in enumerate(cb_cards):
+            s = (leader + pos) & 3
+            history.append((s, cb_c, pos, led_suit))
+            played_by_seat[s] |= 1 << cb_c
+            if pos > 0 and (cb_c // 13) != led_suit:
+                void_suits[s] |= 1 << led_suit
+        wi = trick_winner_idx(cb_cards, cb_strain)
+        winner = (leader + wi) & 3
+        if (winner & 1) == 0:
+            tricks_ns += 1
+        else:
+            tricks_ew += 1
+        leader = winner
+
+    cur_seats: list[int] = []
+    cur_cards: list[int] = []
+    if current_trick52:
+        cb_cur = [ben_card_to_cb(int(c)) for c in current_trick52]
+        led_suit = cb_cur[0] // 13
+        for pos, cb_c in enumerate(cb_cur):
+            s = (leader + pos) & 3
+            history.append((s, cb_c, pos, led_suit))
+            played_by_seat[s] |= 1 << cb_c
+            cur_seats.append(s)
+            cur_cards.append(cb_c)
+            if pos > 0 and (cb_c // 13) != led_suit:
+                void_suits[s] |= 1 << led_suit
+
+    return history, cur_seats, cur_cards, void_suits, played_by_seat, tricks_ns, tricks_ew, leader
+
+
+def _resolve_model_path(path: str, base_path: str) -> str:
+    if os.path.isabs(path) and os.path.exists(path):
+        return path
+    cand = os.path.join(base_path, path)
+    if os.path.exists(cand):
+        return cand
+    if os.path.exists(path):
+        return path
+    return cand
+
+
+class CardbotEngine:
+    """Self-contained pure Python + ONNX card-play engine backed by BEN's bidder & DDS."""
+
+    def __init__(self, cfg: CardbotConfig, base_path: str = ".") -> None:
+        self.cfg = cfg
+        self.base_path = base_path
+        sess_opts = ort.SessionOptions()
+        sess_opts.intra_op_num_threads = max(1, int(cfg.ort_threads))
+        sess_opts.inter_op_num_threads = 1
+
+        def _load(rel_path: str) -> ort.InferenceSession:
+            full = _resolve_model_path(rel_path, base_path)
+            if not os.path.exists(full):
+                raise FileNotFoundError(
+                    f"Cardbot ONNX model not found: {full}\n"
+                    "Download the 4 cardbot ONNX models with:\n"
+                    "  python scripts/download_cardbot_models.py"
+                )
+            return ort.InferenceSession(full, sess_options=sess_opts, providers=["CPUExecutionProvider"])
+
+        self.fast_suit = _load(cfg.fast_suit)
+        self.fast_nt = _load(cfg.fast_nt)
+        self.belief_suit = _load(cfg.belief_suit)
+        self.belief_nt = _load(cfg.belief_nt)
+
+        self._fast_suit_in = self.fast_suit.get_inputs()[0].name
+        self._fast_nt_in = self.fast_nt.get_inputs()[0].name
+        # Small LRU-style cache for bidinfo (keyed by (auction, vuln, seat, own_mask))
+        self._bidinfo_cache: dict[tuple, np.ndarray] = {}
+
+    def _run_fast(self, state: np.ndarray, cb_strain: int) -> np.ndarray:
+        x = state[None, :]
+        if cb_strain == K_NT:
+            return self.fast_nt.run(None, {self._fast_nt_in: x})[0][0]
+        return self.fast_suit.run(None, {self._fast_suit_in: x})[0][0]
+
+    def _run_belief_probs(
+        self,
+        state: np.ndarray,
+        history: np.ndarray,
+        n_plies: int,
+        marg_canon: np.ndarray,
+        cb_strain: int,
+    ) -> np.ndarray:
+        """Return calibrated per-card hidden-seat probabilities [52, 3] in canonical card order."""
+        sess = self.belief_nt if cb_strain == K_NT else self.belief_suit
+        temp = self.cfg.nt_belief_temp if cb_strain == K_NT else self.cfg.suit_belief_temp
+        has_hist = np.array([[1.0 if n_plies > 0 else 0.0]], dtype=np.float32)
+        delta = sess.run(
+            None,
+            {
+                "state": state[None, :],
+                "history": history[None, :, :],
+                "has_hist": has_hist,
+                "marginals": marg_canon[None, :, :],
+            },
+        )[0][0]
+
+        logits = np.log(np.maximum(marg_canon, 1e-6)) + delta
+        scaled = logits / max(float(temp), 1e-4)
+        mask = marg_canon > 0.0
+        scaled_m = np.where(mask, scaled, -1e30)
+        mx = scaled_m.max(axis=-1, keepdims=True)
+        ex = np.where(mask, np.exp(np.clip(scaled_m - mx, -40.0, 0.0)), 0.0)
+        ex_sum = ex.sum(axis=-1, keepdims=True)
+        return np.where(ex_sum > 0.0, ex / np.maximum(ex_sum, 1e-30), 0.0)
+
+    def _get_bidinfo(
+        self,
+        *,
+        auction: list[str],
+        vuln: list[bool],
+        seat_nesw: int,
+        initial_own_mask: int,
+        models: Any,
+    ) -> np.ndarray | None:
+        """Compute (and cache) the 15-float BEN bidinfo vector [p_hcp(3), p_shp(12)] for `seat_nesw`."""
+        if models.binfo_model is None or not auction:
+            return None
+        key = (id(models.binfo_model), tuple(auction), tuple(bool(v) for v in vuln), seat_nesw, initial_own_mask)
+        cached = self._bidinfo_cache.get(key)
+        if cached is not None:
+            return cached
+        n_steps = binary.calculate_step_bidding_info(auction)
+        if n_steps <= 0:
+            return None
+        hand_b = _masks_to_ben_hands([initial_own_mask], models.n_cards_bidding)
+        A = binary.get_auction_binary_sampling(n_steps, auction, seat_nesw, hand_b, vuln, models, models.n_cards_bidding)
+        p_hcp, p_shp = models.binfo_model.pred_fun(A)
+        hcp = np.asarray(p_hcp, dtype=np.float32).reshape(-1, n_steps, 3)[0, -1, :]
+        shp = np.asarray(p_shp, dtype=np.float32).reshape(-1, n_steps, 12)[0, -1, :]
+        out = np.concatenate([hcp, shp], axis=0).astype(np.float32)
+        if len(self._bidinfo_cache) > 512:
+            self._bidinfo_cache.clear()
+        self._bidinfo_cache[key] = out
+        return out
+
+    def _score_worlds_auction(
+        self,
+        *,
+        worlds: list[list[int]],
+        hidden_seats: list[int],
+        played_by_seat: list[int],
+        observer_nesw: int,
+        auction: list[str],
+        vuln: list[bool],
+        models: Any,
+        sampler: Any,
+    ) -> np.ndarray:
+        """Exact Bayesian auction log-likelihood summed over hidden seats using BEN's bidder model."""
+        nw = len(worlds)
+        ll = np.zeros(nw, dtype=np.float64)
+        if nw == 0 or not auction or models.bidder_model is None:
+            return ll
+        n_steps = binary.calculate_step_bidding(auction)
+        if n_steps <= 0:
+            return ll
+
+        pad_start = bidding.BID2ID["PAD_START"]
+        pad_end = bidding.BID2ID["PAD_END"]
+
+        for hs in hidden_seats:
+            actual_bids, _ = bidding.get_bid_ids(auction, hs, n_steps)
+            active_steps = [i for i in range(n_steps) if actual_bids[i] not in (pad_start, pad_end)]
+            if not active_steps:
+                continue
+            init_masks = [w[hs] | played_by_seat[hs] for w in worlds]
+            hand_b = _masks_to_ben_hands(init_masks, models.n_cards_bidding)
+            partner = ((hs - observer_nesw) & 3) == 2
+            model = models.bidder_model if partner else (models.opponent_model or models.bidder_model)
+
+            def _eval_batch(hands_arr: np.ndarray, _hs=hs, _model=model, _bids=actual_bids, _steps=active_steps) -> np.ndarray:
+                A = binary.get_auction_binary_sampling(
+                    n_steps, auction, _hs, hands_arr, vuln, models, models.n_cards_bidding
+                )
+                X = A.astype(np.float16, copy=False)
+                probs, _ = _model.pred_fun_seq(X)
+                probs = np.asarray(probs, dtype=np.float64).reshape(hands_arr.shape[0], n_steps, -1)
+                seat_ll = np.zeros(hands_arr.shape[0], dtype=np.float64)
+                for step_i in _steps:
+                    seat_ll += np.log(np.maximum(probs[:, step_i, int(_bids[step_i])], 1e-6))
+                return seat_ll
+
+            if sampler is not None and hasattr(sampler, "cached_rows"):
+                ctx = ("cardbot_auc_ll", id(model), hs, tuple(auction), tuple(bool(v) for v in vuln))
+                seat_ll = sampler.cached_rows(ctx, hand_b, _eval_batch)
+            else:
+                seat_ll = _eval_batch(hand_b)
+            ll += np.asarray(seat_ll, dtype=np.float64)
+        return ll
+
+    def _choose_card(
+        self,
+        *,
+        seat_nesw: int,
+        contract: str,
+        is_decl_vuln: bool,
+        vuln: list[bool],
+        auction: list[str],
+        own_mask: int,
+        dummy_mask: int,
+        decl_mask: int,
+        dummy_visible: bool,
+        tricks52: list[list[int]],
+        current_trick52: list[int],
+        models: Any,
+        sampler: Any,
+        dds: Any,
+        rng: np.random.Generator,
+        sample_hands_for_review: int = 20,
+    ) -> CardResp:
+        level, ben_strain_i, cb_strain, doubled, declarer_nesw = _parse_contract_meta(contract)
+        dummy_nesw = (declarer_nesw + 2) & 3
+
+        # Legal cards in cardbot code order
+        if current_trick52:
+            led_cb_suit = ben_card_to_cb(int(current_trick52[0])) // 13
+            suit_bits = own_mask & (0x1FFF << (led_cb_suit * 13))
+            legal_mask = suit_bits if suit_bits else own_mask
+        else:
+            legal_mask = own_mask
+
+        legal_cb: list[int] = []
+        mm = legal_mask
+        while mm:
+            lsb = mm & -mm
+            legal_cb.append(lsb.bit_length() - 1)
+            mm ^= lsb
+
+        if len(legal_cb) == 1:
+            c52 = cb_card_to_ben(legal_cb[0])
+            return CardResp(
+                card=Card.from_code(c52),
+                candidates=[CandidateCard(card=Card.from_code(c52), insta_score=1.0, msg="Cardbot singleton")],
+                samples=[],
+                shape=-1,
+                hcp=-1,
+                quality=1.0,
+                who="Cardbot",
+                claim=-1,
+            )
+
+        history, cur_seats, cur_cards, void_suits, played_by_seat, tricks_ns, tricks_ew, leader_nesw = _reconstruct_play(
+            declarer_nesw=declarer_nesw,
+            cb_strain=cb_strain,
+            tricks52=tricks52,
+            current_trick52=current_trick52,
+        )
+        n_plies = len(history)
+        played_mask = played_by_seat[0] | played_by_seat[1] | played_by_seat[2] | played_by_seat[3]
+        hand_counts = [13 - p.bit_count() for p in played_by_seat]
+
+        # Known hands for this observer
+        known_masks: dict[int, int] = {seat_nesw: own_mask}
+        if dummy_visible or seat_nesw == dummy_nesw:
+            known_masks[dummy_nesw] = dummy_mask
+        if seat_nesw == declarer_nesw or seat_nesw == dummy_nesw:
+            known_masks[declarer_nesw] = decl_mask
+
+        initial_own_mask = own_mask | played_by_seat[seat_nesw]
+        bidinfo_seat = self._get_bidinfo(
+            auction=auction,
+            vuln=vuln,
+            seat_nesw=seat_nesw,
+            initial_own_mask=initial_own_mask,
+            models=models,
+        )
+
+        state, hist_arr, _ = encode_state(
+            seat=seat_nesw,
+            declarer=declarer_nesw,
+            cb_strain=cb_strain,
+            level=level,
+            doubled=doubled,
+            decl_vul=is_decl_vuln,
+            own_mask=own_mask,
+            dummy_mask=dummy_mask,
+            decl_mask=decl_mask,
+            dummy_visible=dummy_visible,
+            history_records=history,
+            cur_trick_seats=cur_seats,
+            cur_trick_cards=cur_cards,
+            void_suits=void_suits,
+            tricks_ns=tricks_ns,
+            tricks_ew=tricks_ew,
+            bidinfo_seat=bidinfo_seat,
+        )
+
+        # 1. FastPolicy root prior & tie-breaker probabilities
+        fast_logits = self._run_fast(state, cb_strain)
+        legal_logits = np.array([float(fast_logits[canon_card(c, cb_strain)]) for c in legal_cb], dtype=np.float64)
+        mx_f = float(legal_logits.max())
+        fp_exp = np.exp(np.clip(legal_logits - mx_f, -40.0, 0.0))
+        fast_probs = fp_exp / max(float(fp_exp.sum()), 1e-12)
+        prior_i = int(np.argmax(legal_logits))
+
+        # 2. Build exact DP sampler & BeliefNet probabilities (for ply >= 1)
+        hsamp = HiddenSampler(
+            observer=seat_nesw,
+            declarer=declarer_nesw,
+            dummy_visible=dummy_visible,
+            known_masks=known_masks,
+            played_mask=played_mask,
+            hand_counts=hand_counts,
+            void_suits=void_suits,
+        )
+
+        w_cnt = max(1, int(self.cfg.worlds))
+        pool = max(1, int(self.cfg.pool))
+        do_auc = bool(auction) and (models.bidder_model is not None)
+        n_draw = w_cnt * pool if do_auc else w_cnt
+
+        total_worlds = hsamp.count()
+        enumerated = False
+        used_bdraw = False
+        belief_probs_cb: np.ndarray | None = None
+        m_raw: np.ndarray | None = None
+
+        if n_plies > 0 and hsamp.n_hidden >= 2:
+            m_raw = hsamp.card_marginals()
+            marg_canon = np.zeros((K_CARDS, 3), dtype=np.float32)
+            for c in range(K_CARDS):
+                marg_canon[canon_card(c, cb_strain)] = m_raw[c]
+            probs_canon = self._run_belief_probs(state, hist_arr, n_plies, marg_canon, cb_strain)
+            belief_probs_cb = np.zeros((K_CARDS, 3), dtype=np.float64)
+            for c in range(K_CARDS):
+                belief_probs_cb[c] = probs_canon[canon_card(c, cb_strain)]
+
+        if 0.0 < total_worlds <= float(n_draw):
+            worlds = hsamp.enumerate(n_draw)
+            enumerated = bool(worlds)
+        else:
+            if belief_probs_cb is not None:
+                worlds = hsamp.sample_batch(n_draw, rng, card_weights=belief_probs_cb)
+                used_bdraw = True
+            else:
+                worlds = hsamp.sample_batch(n_draw, rng, card_weights=None)
+
+        if not worlds:
+            # Extremely rare fallback (e.g. impossible void state): play FastPolicy argmax
+            c52 = cb_card_to_ben(legal_cb[prior_i])
+            return CardResp(
+                card=Card.from_code(c52),
+                candidates=[CandidateCard(card=Card.from_code(c52), insta_score=float(fast_probs[prior_i]), msg="Cardbot FastPolicy")],
+                samples=[],
+                shape=-1,
+                hcp=-1,
+                quality=0.0,
+                who="Cardbot",
+                claim=-1,
+            )
+
+        # 3. Multiplicity-preserving deduplication for belief-weighted proposals
+        log_mult: np.ndarray | None = None
+        if used_bdraw and len(worlds) > 1:
+            uniq_map: dict[tuple[int, int, int, int], int] = {}
+            u_worlds: list[list[int]] = []
+            counts: list[int] = []
+            for h in worlds:
+                key = (h[0], h[1], h[2], h[3])
+                idx = uniq_map.get(key)
+                if idx is None:
+                    uniq_map[key] = len(u_worlds)
+                    u_worlds.append(h)
+                    counts.append(1)
+                else:
+                    counts[idx] += 1
+            worlds = u_worlds
+            log_mult = np.log(np.asarray(counts, dtype=np.float64))
+
+        # 4. Score worlds: 0.45 * bidder_ll + log(count) [or + 0.25 * belief_ll when enumerated]
+        if do_auc:
+            auc_ll = self._score_worlds_auction(
+                worlds=worlds,
+                hidden_seats=hsamp.hidden_seats,
+                played_by_seat=played_by_seat,
+                observer_nesw=seat_nesw,
+                auction=auction,
+                vuln=vuln,
+                models=models,
+                sampler=sampler,
+            )
+            ll_tot = self.cfg.auc_weight * auc_ll
+        else:
+            auc_ll = np.zeros(len(worlds), dtype=np.float64)
+            ll_tot = np.zeros(len(worlds), dtype=np.float64)
+
+        if log_mult is not None:
+            ll_tot = ll_tot + log_mult
+        elif enumerated and belief_probs_cb is not None and m_raw is not None and self.cfg.belief_weight > 0.0:
+            # Late-game exact enumeration: add belief_weight * sum log P(card -> hidden_slot)
+            uncertain = (m_raw[:, : hsamp.n_hidden] > 0.0).sum(axis=1) >= 2
+            logp = np.log(np.maximum(belief_probs_cb, 1e-4))
+            bel_ll = np.zeros(len(worlds), dtype=np.float64)
+            for wi, h in enumerate(worlds):
+                acc = 0.0
+                for k, hs in enumerate(hsamp.hidden_seats):
+                    hm = h[hs]
+                    while hm:
+                        lsb = hm & -hm
+                        c = lsb.bit_length() - 1
+                        if uncertain[c]:
+                            acc += float(logp[c, k])
+                        hm ^= lsb
+                bel_ll[wi] = acc
+            ll_tot = ll_tot + self.cfg.belief_weight * bel_ll
+
+        if len(worlds) > w_cnt:
+            top_idx = np.argsort(ll_tot)[-w_cnt:][::-1]
+            worlds = [worlds[int(i)] for i in top_idx]
+            ll_top = ll_tot[top_idx]
+            auc_top = auc_ll[top_idx]
+        else:
+            ll_top = ll_tot
+            auc_top = auc_ll
+
+        mx_ll = float(ll_top.max())
+        wts = np.exp(np.clip(ll_top - mx_ll, -40.0, 0.0))
+        wts = wts / max(float(wts.sum()), 1e-12)
+
+        # 5. Double-dummy evaluation via BEN's existing DDSolver
+        hands_pbn = [f"N:{_mask_to_pbn(h[0])} {_mask_to_pbn(h[1])} {_mask_to_pbn(h[2])} {_mask_to_pbn(h[3])}" for h in worlds]
+        purpose = "lead" if n_plies == 0 else "play"
+        dd_solved = dds.solve(ben_strain_i, leader_nesw, list(current_trick52), hands_pbn, 3, purpose=purpose)
+
+        if not dd_solved:
+            c52 = cb_card_to_ben(legal_cb[prior_i])
+            return CardResp(
+                card=Card.from_code(c52),
+                candidates=[CandidateCard(card=Card.from_code(c52), insta_score=float(fast_probs[prior_i]), msg="Cardbot FastPolicy")],
+                samples=[],
+                shape=-1,
+                hcp=-1,
+                quality=0.0,
+                who="Cardbot",
+                claim=-1,
+            )
+
+        nw = len(worlds)
+        nm = len(legal_cb)
+        decl_team = declarer_nesw & 1
+        seat_is_decl = (seat_nesw & 1) == decl_team
+        decl_so_far = tricks_ns if decl_team == 0 else tricks_ew
+        rem_total = 13 - (n_plies // 4)
+        target_decl = 6 + level
+        score_by_decl_tr = np.array(
+            [float(scoring.score(contract, is_decl_vuln, t)) for t in range(14)], dtype=np.float64
+        )
+
+        # val[i, w] = signed duplicate score for legal move i on world w (minus tiny rank tie-break)
+        val = np.zeros((nm, nw), dtype=np.float64)
+        side_tricks = np.zeros((nm, nw), dtype=np.float64)
+        made_arr = np.zeros((nm, nw), dtype=np.float64)
+        for i, cb_c in enumerate(legal_cb):
+            c52 = cb_card_to_ben(cb_c)
+            if c52 not in dd_solved or len(dd_solved[c52]) != nw:
+                continue
+            rem_tr = np.asarray(dd_solved[c52], dtype=np.int32)
+            side_tricks[i] = rem_tr
+            tot_decl = (decl_so_far + rem_tr) if seat_is_decl else (decl_so_far + (rem_total - rem_tr))
+            tot_decl = np.clip(tot_decl, 0, 13)
+            ds = score_by_decl_tr[tot_decl]
+            val[i] = (ds if seat_is_decl else -ds) - 1e-6 * float(cb_c % 13)
+            made_arr[i] = (tot_decl >= target_decl).astype(np.float64) if seat_is_decl else (tot_decl < target_decl).astype(np.float64)
+
+        # 6. Exact cardbot QBlend (pb = 0.04 centered on mean with slope 500) + paired-SE overrule guard
+        mean = val @ wts  # [nm]
+        wp = max(0.0, min(0.95, float(self.cfg.policy_blend)))
+        if wp > 0.0:
+            avg_mean = float(mean.mean())
+            avg_fp = float(fast_probs.mean())
+            q_aligned = avg_mean + 500.0 * (fast_probs - avg_fp)
+            score = (1.0 - wp) * mean + wp * q_aligned
+        else:
+            score = mean.copy()
+
+        best_i = int(np.argmax(score))
+        chosen_i = prior_i
+        if best_i != prior_i:
+            if self.cfg.overrule_z < 0.0 or enumerated:
+                chosen_i = best_i
+            else:
+                m_diff = float(score[best_i] - score[prior_i])
+                dm = float(mean[best_i] - mean[prior_i])
+                d = (val[best_i] - val[prior_i]) - dm
+                var = float(np.sum(wts * d * d))
+                ess = 1.0 / max(float(np.sum(wts * wts)), 1e-12)
+                se = (1.0 - wp) * float(np.sqrt(max(var, 1e-12) / max(ess, 1.0)))
+                if m_diff > self.cfg.overrule_margin and m_diff > self.cfg.overrule_z * se:
+                    chosen_i = best_i
+
+        # 7. Format BEN CardResp with candidates & review samples
+        exp_tr = side_tricks @ wts
+        exp_sc = mean
+        p_make = made_arr @ wts
+        ranked = sorted(range(nm), key=lambda i: (-score[i], i != chosen_i))
+        if ranked[0] != chosen_i:
+            ranked.remove(chosen_i)
+            ranked.insert(0, chosen_i)
+
+        candidates = [
+            CandidateCard(
+                card=Card.from_code(cb_card_to_ben(legal_cb[i])),
+                insta_score=float(fast_probs[i]),
+                expected_tricks_dd=float(exp_tr[i]),
+                p_make_contract=float(p_make[i]),
+                expected_score_dd=float(exp_sc[i]),
+                msg="Cardbot",
+            )
+            for i in ranked
+        ]
+
+        n_rev = min(max(0, int(sample_hands_for_review)), nw)
+        samples = [
+            f"{_mask_to_pbn(worlds[k][0])} {_mask_to_pbn(worlds[k][1])} {_mask_to_pbn(worlds[k][2])} {_mask_to_pbn(worlds[k][3])} - {float(np.exp(np.clip(auc_top[k], -40.0, 0.0))):.5f} {float(wts[k]):.5f}"
+            for k in range(n_rev)
+        ]
+        quality = float(np.exp(np.clip(float(auc_top @ wts) / max(1, len(hsamp.hidden_seats)), -40.0, 0.0))) if do_auc else 1.0
+
+        return CardResp(
+            card=Card.from_code(cb_card_to_ben(legal_cb[chosen_i])),
+            candidates=candidates,
+            samples=samples,
+            shape=-1,
+            hcp=-1,
+            quality=quality,
+            who="Cardbot",
+            claim=-1,
+        )
+
+    def find_opening_lead(self, bot_lead: Any, auction: list[str], aceking: Any) -> CardResp:
+        """BEN BotLead.find_opening_lead entry point."""
+        contract = bidding.get_contract(auction)
+        declarer_nesw = _NESW.index(contract[-1])
+        is_decl_vuln = bool(bot_lead.vuln[declarer_nesw % 2])
+        own_mask = _ben_hand52_to_mask(bot_lead.hand52)
+        rng = bot_lead.get_random_generator()
+        return self._choose_card(
+            seat_nesw=int(bot_lead.seat),
+            contract=contract,
+            is_decl_vuln=is_decl_vuln,
+            vuln=list(bot_lead.vuln),
+            auction=list(auction),
+            own_mask=own_mask,
+            dummy_mask=0,
+            decl_mask=0,
+            dummy_visible=False,
+            tricks52=[],
+            current_trick52=[],
+            models=bot_lead.models,
+            sampler=bot_lead.sampler,
+            dds=bot_lead.dds,
+            rng=rng,
+            sample_hands_for_review=getattr(bot_lead.models, "sample_hands_for_review", 20),
+        )
+
+    def play_card(
+        self,
+        card_player: Any,
+        trick_i: int,
+        leader_i: int,
+        current_trick52: list[int],
+        tricks52: list[list[int]],
+    ) -> CardResp:
+        """BEN CardPlayer.play_card entry point."""
+        ctx = getattr(card_player, "_cardbot_ctx", None)
+        if ctx is not None:
+            auction, vuln, rng = ctx
+        else:
+            auction = []
+            vuln = [card_player.is_decl_vuln, card_player.is_decl_vuln]
+            rng = card_player.get_random_generator()
+
+        contract = card_player.contract
+        declarer_nesw = _NESW.index(contract[-1])
+        # BEN player_i: 0=LHO, 1=Dummy, 2=RHO, 3=Declarer
+        seat_nesw = (declarer_nesw + 1 + int(card_player.player_i)) & 3
+        own_mask = _ben_hand52_to_mask(card_player.hand52)
+        pub_mask = _ben_hand52_to_mask(card_player.public52)
+
+        if int(card_player.player_i) == 1:
+            # Acting for dummy: hand52 is dummy, public52 is declarer
+            dummy_mask = own_mask
+            decl_mask = pub_mask
+        elif int(card_player.player_i) == 3:
+            # Acting for declarer: hand52 is declarer, public52 is dummy
+            decl_mask = own_mask
+            dummy_mask = pub_mask
+        else:
+            # Defender: public52 is dummy, declarer hidden
+            dummy_mask = pub_mask
+            decl_mask = 0
+
+        return self._choose_card(
+            seat_nesw=seat_nesw,
+            contract=contract,
+            is_decl_vuln=bool(card_player.is_decl_vuln),
+            vuln=list(vuln),
+            auction=list(auction),
+            own_mask=own_mask,
+            dummy_mask=dummy_mask,
+            decl_mask=decl_mask,
+            dummy_visible=True,
+            tricks52=tricks52,
+            current_trick52=current_trick52,
+            models=card_player.models,
+            sampler=card_player.sampler,
+            dds=card_player.dds,
+            rng=rng,
+            sample_hands_for_review=getattr(card_player, "sample_hands_for_review", 20),
+        )

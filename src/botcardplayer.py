@@ -150,6 +150,10 @@ class CardPlayer:
         self.pimc.set_shape_constraints(min_values1, max_values1, min_values3, max_values3, quality)
 
     def check_pimc_constraints(self, trick_i, players_states, quality):
+        if getattr(self.models, 'use_cardbot', False):
+            self.pimc_declaring = False
+            self.pimc_defending = False
+            return
         # If we are declarer and PIMC/ACE enabled - use PIMC/ACE
         # ACE settings take priority if enabled
         ace_declaring = getattr(self.models, 'ace_use_declaring', False)
@@ -294,6 +298,8 @@ class CardPlayer:
         return None, card_resp_alphamju
 
     def play_card(self, trick_i, leader_i, current_trick52, tricks52, players_states, worlds, bidding_scores, quality, probability_of_occurence, shown_out_suits, play_status, lead_scores, play_scores, logical_play_scores, discard_scores, features):
+        if getattr(self.models, 'use_cardbot', False):
+            return self.models.cardbot.play_card(self, trick_i, leader_i, current_trick52, tricks52)
         #print(f'{Fore.YELLOW}Play card for player {self.player_i}{Fore.RESET}')
         t_start = time.time()
         samples = []
