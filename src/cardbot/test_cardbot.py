@@ -172,6 +172,53 @@ def test_fast_scores_nn() -> None:
     assert abs(float(s52[12]) - 0.15) < 1e-6
 
 
+def test_rich_encoder_shapes_and_auction() -> None:
+    from cardbot.encoder import K_RICH_PLY_DIM, K_RICH_STATE_DIM, encode_rich_state, parse_ben_auction
+
+    dealer, calls = parse_ben_auction(["PAD_START", "1S", "PASS", "4S", "X", "XX", "PASS", "PASS", "PASS"])
+    assert dealer == 1
+    assert len(calls) == 8
+    assert calls[0] == 4  # 1S: (1-1)*5 + 3 + 1
+    assert calls[3] == 36  # X
+    assert calls[4] == 37  # XX
+
+    st, hi, total_len = encode_rich_state(
+        seat=1,
+        declarer=1,
+        cb_strain=3,
+        level=4,
+        doubled=2,
+        decl_vul=True,
+        own_mask=(1 << 51) | (1 << 50),
+        dummy_mask=0,
+        decl_mask=0,
+        dummy_visible=False,
+        history_records=[],
+        cur_trick_seats=[],
+        cur_trick_cards=[],
+        void_suits=[0, 0, 0, 0],
+        tricks_ns=0,
+        tricks_ew=0,
+        bidinfo_seat=np.zeros(15, dtype=np.float32),
+        auction=["PAD_START", "1S", "PASS", "4S", "X", "XX", "PASS", "PASS", "PASS"],
+    )
+    assert st.shape == (K_RICH_STATE_DIM,)
+    assert hi.shape == (8, K_RICH_PLY_DIM)
+    assert total_len == 8
+    assert st[585 + 0 * 5 + 0] == 1.0  # seat 1 (rel 0) bid trump (canon suit 0)
+    assert st[605 + 0 * 4 + 0] == 1.0  # opener = rel 0
+    assert st[605 + 3 * 4 + 2] == 1.0  # RHO (seat 0) doubled
+    assert st[605 + 0 * 4 + 3] == 1.0  # opener (rel 0) redoubled
+    assert st[622] == 1.0              # competitive (both teams made non-pass calls)
+    assert st[623] == 1.0              # jump 1S -> 4S preempt flag
+    assert hi[0, 66] == 1.0            # is_bid token
+    assert hi[0, 67] == 1.0            # level 1
+    assert hi[0, 60] == 1.0            # canon suit 0 (spades = trump)
+    assert hi[0, 65] == 1.0            # is trump suit
+    assert hi[3, 76] == 1.0            # double token
+    assert hi[4, 77] == 1.0            # redouble token
+
+
 if __name__ == "__main__":
     test_card_and_suit_roundtrip()
     test_trick_winner()
@@ -179,4 +226,5 @@ if __name__ == "__main__":
     test_encoder_shapes()
     test_cardbot_role()
     test_fast_scores_nn()
+    test_rich_encoder_shapes_and_auction()
     print("All cardbot unit tests passed!")

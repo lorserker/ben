@@ -31,10 +31,12 @@ from objects import CandidateCard, Card, CardResp
 from cardbot.encoder import (
     K_CARDS,
     K_NT,
+    K_RICH_STATE_DIM,
     ben_card_to_cb,
     ben_strain_to_cb,
     canon_card,
     cb_card_to_ben,
+    encode_rich_state,
     encode_state,
     trick_winner_idx,
 )
@@ -211,6 +213,10 @@ class CardbotEngine:
 
         self._fast_suit_in = self.fast_suit.get_inputs()[0].name
         self._fast_nt_in = self.fast_nt.get_inputs()[0].name
+        self._fast_suit_dim = int(self.fast_suit.get_inputs()[0].shape[1])
+        self._fast_nt_dim = int(self.fast_nt.get_inputs()[0].shape[1])
+        self._belief_suit_dim = int(self.belief_suit.get_inputs()[0].shape[1])
+        self._belief_nt_dim = int(self.belief_nt.get_inputs()[0].shape[1])
         # Small LRU-style cache for bidinfo (keyed by (auction, vuln, seat, own_mask))
         self._bidinfo_cache: dict[tuple, np.ndarray] = {}
 
@@ -428,28 +434,64 @@ class CardbotEngine:
             models=models,
         )
 
-        state, hist_arr, _ = encode_state(
-            seat=seat_nesw,
-            declarer=declarer_nesw,
-            cb_strain=cb_strain,
-            level=level,
-            doubled=doubled,
-            decl_vul=is_decl_vuln,
-            own_mask=own_mask,
-            dummy_mask=dummy_mask,
-            decl_mask=decl_mask,
-            dummy_visible=dummy_visible,
-            history_records=history,
-            cur_trick_seats=cur_seats,
-            cur_trick_cards=cur_cards,
-            void_suits=void_suits,
-            tricks_ns=tricks_ns,
-            tricks_ew=tricks_ew,
-            bidinfo_seat=bidinfo_seat,
-        )
+        fast_dim = self._fast_nt_dim if cb_strain == K_NT else self._fast_suit_dim
+        belief_dim = self._belief_nt_dim if cb_strain == K_NT else self._belief_suit_dim
+        use_rich = (fast_dim == K_RICH_STATE_DIM) or (belief_dim == K_RICH_STATE_DIM)
+
+        if use_rich:
+            state_rich, hist_rich, hist_rich_len = encode_rich_state(
+                seat=seat_nesw,
+                declarer=declarer_nesw,
+                cb_strain=cb_strain,
+                level=level,
+                doubled=doubled,
+                decl_vul=is_decl_vuln,
+                own_mask=own_mask,
+                dummy_mask=dummy_mask,
+                decl_mask=decl_mask,
+                dummy_visible=dummy_visible,
+                history_records=history,
+                cur_trick_seats=cur_seats,
+                cur_trick_cards=cur_cards,
+                void_suits=void_suits,
+                tricks_ns=tricks_ns,
+                tricks_ew=tricks_ew,
+                bidinfo_seat=bidinfo_seat,
+                auction=auction,
+            )
+            state_base, hist_base, hist_base_len = (
+                (state_rich[:585], hist_rich[hist_rich_len - n_plies :, :66] if n_plies > 0 else np.zeros((1, 66), dtype=np.float32), n_plies)
+                if (fast_dim != K_RICH_STATE_DIM or belief_dim != K_RICH_STATE_DIM)
+                else (state_rich, hist_rich, hist_rich_len)
+            )
+            fast_state = state_rich if fast_dim == K_RICH_STATE_DIM else state_base
+            belief_state = state_rich if belief_dim == K_RICH_STATE_DIM else state_base
+            belief_hist = hist_rich if belief_dim == K_RICH_STATE_DIM else hist_base
+            belief_hist_len = hist_rich_len if belief_dim == K_RICH_STATE_DIM else hist_base_len
+        else:
+            fast_state, belief_hist, belief_hist_len = encode_state(
+                seat=seat_nesw,
+                declarer=declarer_nesw,
+                cb_strain=cb_strain,
+                level=level,
+                doubled=doubled,
+                decl_vul=is_decl_vuln,
+                own_mask=own_mask,
+                dummy_mask=dummy_mask,
+                decl_mask=decl_mask,
+                dummy_visible=dummy_visible,
+                history_records=history,
+                cur_trick_seats=cur_seats,
+                cur_trick_cards=cur_cards,
+                void_suits=void_suits,
+                tricks_ns=tricks_ns,
+                tricks_ew=tricks_ew,
+                bidinfo_seat=bidinfo_seat,
+            )
+            belief_state = fast_state
 
         # 1. FastPolicy root prior & tie-breaker probabilities
-        fast_logits = self._run_fast(state, cb_strain)
+        fast_logits = self._run_fast(fast_state, cb_strain)
         legal_logits = np.array([float(fast_logits[canon_card(c, cb_strain)]) for c in legal_cb], dtype=np.float64)
         mx_f = float(legal_logits.max())
         fp_exp = np.exp(np.clip(legal_logits - mx_f, -40.0, 0.0))
@@ -483,7 +525,7 @@ class CardbotEngine:
             marg_canon = np.zeros((K_CARDS, 3), dtype=np.float32)
             for c in range(K_CARDS):
                 marg_canon[canon_card(c, cb_strain)] = m_raw[c]
-            probs_canon = self._run_belief_probs(state, hist_arr, n_plies, marg_canon, cb_strain)
+            probs_canon = self._run_belief_probs(belief_state, belief_hist, belief_hist_len, marg_canon, cb_strain)
             belief_probs_cb = np.zeros((K_CARDS, 3), dtype=np.float64)
             for c in range(K_CARDS):
                 belief_probs_cb[c] = probs_canon[canon_card(c, cb_strain)]
