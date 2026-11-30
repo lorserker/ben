@@ -62,10 +62,10 @@ def _cb_to_ben_lut(n_cards: int) -> np.ndarray:
 
 @dataclass
 class CardbotConfig:
-    fast_suit: str = "models/onnx/cardbot_fast_suit.onnx"
-    fast_nt: str = "models/onnx/cardbot_fast_nt.onnx"
-    belief_suit: str = "models/onnx/cardbot_belief_suit.onnx"
-    belief_nt: str = "models/onnx/cardbot_belief_nt.onnx"
+    fast_suit: str = "models/onnx/cardbot_v2_fast_suit.onnx"
+    fast_nt: str = "models/onnx/cardbot_v2_fast_nt.onnx"
+    belief_suit: str = "models/onnx/cardbot_v2_belief_suit.onnx"
+    belief_nt: str = "models/onnx/cardbot_v2_belief_nt.onnx"
     worlds: int = 200
     pool: int = 6
     auc_weight: float = 0.45
@@ -211,7 +211,7 @@ class CardbotEngine:
             if not os.path.exists(full):
                 raise FileNotFoundError(
                     f"Cardbot ONNX model not found: {full}\n"
-                    "The 4 cardbot models ship in models/onnx/cardbot_*.onnx; check the [cardbot] paths in the config"
+                    "The cardbot models ship in models/onnx/ as cardbot_v2_*.onnx (v2.0) and cardbot_*.onnx (v1.0); check the [cardbot] paths in the config"
                 )
             return ort.InferenceSession(full, sess_options=sess_opts, providers=["CPUExecutionProvider"])
 

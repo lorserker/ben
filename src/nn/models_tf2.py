@@ -667,10 +667,10 @@ class Models:
         if models.use_cardbot:
             from cardbot import CardbotConfig, CardbotEngine
             cb_cfg = CardbotConfig(
-                fast_suit=conf.get('cardbot', 'fast_suit', fallback='models/onnx/cardbot_fast_suit.onnx'),
-                fast_nt=conf.get('cardbot', 'fast_nt', fallback='models/onnx/cardbot_fast_nt.onnx'),
-                belief_suit=conf.get('cardbot', 'belief_suit', fallback='models/onnx/cardbot_belief_suit.onnx'),
-                belief_nt=conf.get('cardbot', 'belief_nt', fallback='models/onnx/cardbot_belief_nt.onnx'),
+                fast_suit=conf.get('cardbot', 'fast_suit', fallback='models/onnx/cardbot_v2_fast_suit.onnx'),
+                fast_nt=conf.get('cardbot', 'fast_nt', fallback='models/onnx/cardbot_v2_fast_nt.onnx'),
+                belief_suit=conf.get('cardbot', 'belief_suit', fallback='models/onnx/cardbot_v2_belief_suit.onnx'),
+                belief_nt=conf.get('cardbot', 'belief_nt', fallback='models/onnx/cardbot_v2_belief_nt.onnx'),
                 worlds=conf.getint('cardbot', 'worlds', fallback=200),
                 pool=conf.getint('cardbot', 'pool', fallback=6),
                 auc_weight=conf.getfloat('cardbot', 'auc_weight', fallback=0.45),
