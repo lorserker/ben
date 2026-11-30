@@ -73,7 +73,7 @@ class CardbotConfig:
     # Lower it when the opponents play a system BEN's opponent model does not know.
     auc_weight_opponents: float | None = None
     # Mask BEN's bidinfo features: "off", "belief" (BeliefNet only) or "all" (BeliefNet and FastPolicy).
-    # BeliefNet was trained with the block zeroed 15% of the time; FastPolicy was not.
+    # The v2.0 BeliefNet was trained with the block zeroed 15% of the time; v1.0 BeliefNet and FastPolicy were not.
     mask_bidinfo: str = "off"
     belief_weight: float = 0.25
     suit_belief_temp: float = 2.0
