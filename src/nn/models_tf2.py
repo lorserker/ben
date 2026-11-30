@@ -657,6 +657,7 @@ class Models:
         models.cardbot_ben_dd_declaring = conf.getboolean('cardbot', 'cardbot_ben_dd_declaring', fallback=False)
         models.cardbot_ben_dd_defending = conf.getboolean('cardbot', 'cardbot_ben_dd_defending', fallback=False)
         models.cardbot_weight = conf.getfloat('cardbot', 'cardbot_weight', fallback=0.5)
+        models.cardbot_lead_carding = conf.getboolean('cardbot', 'cardbot_lead_carding', fallback=True)
         if models.cardbot_own_pick and (models.cardbot_ben_dd_declaring or models.cardbot_ben_dd_defending):
             raise ValueError("[cardbot] cardbot_own_pick cannot be blended with BEN's DD: set cardbot_ben_dd_declaring/defending = False")
         for side in ('declaring', 'defending'):
@@ -667,13 +668,16 @@ class Models:
         if models.use_cardbot:
             from cardbot import CardbotConfig, CardbotEngine
             cb_cfg = CardbotConfig(
-                fast_suit=conf.get('cardbot', 'fast_suit', fallback='models/onnx/cardbot_fast_suit.onnx'),
-                fast_nt=conf.get('cardbot', 'fast_nt', fallback='models/onnx/cardbot_fast_nt.onnx'),
-                belief_suit=conf.get('cardbot', 'belief_suit', fallback='models/onnx/cardbot_belief_suit.onnx'),
-                belief_nt=conf.get('cardbot', 'belief_nt', fallback='models/onnx/cardbot_belief_nt.onnx'),
+                fast_suit=conf.get('cardbot', 'fast_suit', fallback='models/onnx/cardbot_v2_fast_suit.onnx'),
+                fast_nt=conf.get('cardbot', 'fast_nt', fallback='models/onnx/cardbot_v2_fast_nt.onnx'),
+                belief_suit=conf.get('cardbot', 'belief_suit', fallback='models/onnx/cardbot_v2_belief_suit.onnx'),
+                belief_nt=conf.get('cardbot', 'belief_nt', fallback='models/onnx/cardbot_v2_belief_nt.onnx'),
                 worlds=conf.getint('cardbot', 'worlds', fallback=200),
                 pool=conf.getint('cardbot', 'pool', fallback=6),
                 auc_weight=conf.getfloat('cardbot', 'auc_weight', fallback=0.45),
+                auc_weight_opponents=(conf.getfloat('cardbot', 'auc_weight_opponents')
+                                      if conf.has_option('cardbot', 'auc_weight_opponents') else None),
+                mask_bidinfo=conf.get('cardbot', 'mask_bidinfo', fallback='off'),
                 belief_weight=conf.getfloat('cardbot', 'belief_weight', fallback=0.25),
                 suit_belief_temp=conf.getfloat('cardbot', 'suit_belief_temp', fallback=2.0),
                 nt_belief_temp=conf.getfloat('cardbot', 'nt_belief_temp', fallback=1.0),

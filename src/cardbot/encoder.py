@@ -1,7 +1,8 @@
-"""Canonical 585-dim Bridge state & 66-dim play-history encoder for cardbot ONNX models.
+"""Canonical Bridge state & history encoders (v1.0 585/66 and v2.0 629/78 rich raw-auction) for cardbot ONNX models.
 
-Matches bridge-bot's C++ BridgeSuitAucEncoder / BridgeNtAucEncoder bit-for-bit
-(https://github.com/frigoow/bridge-bot, cpp/bridge/encoder.cpp):
+Matches bridge-bot's C++ BridgeSuitAucEncoder / BridgeNtAucEncoder (585/66) and
+encodeBridgeRichState (629/78) bit-for-bit (https://github.com/frigoow/bridge-bot,
+cpp/bridge/encoder.cpp):
   - Suits (internal): 0=C, 1=D, 2=H, 3=S; strain: 0..3=suit trump, 4=NT
   - Ranks (internal): 0=2, 1=3, ..., 12=A
   - Card (internal):  suit * 13 + rank (0..51)
@@ -15,8 +16,50 @@ import numpy as np
 
 K_CARDS = 52
 K_STATE_DIM = 585
+K_RICH_STATE_DIM = 629
 K_PLY_DIM = 66
+K_RICH_PLY_DIM = 78
+K_RICH_MAX_AUC = 32
 K_NT = 4
+# BEN bidinfo block (3 HCP + 3x4 suit lengths) inside both the 585 and 629 state vectors
+K_BIDINFO = slice(570, 585)
+
+_STRAIN_CH = {"C": 0, "D": 1, "H": 2, "S": 3, "N": 4}
+_CALL_PASS = 0
+_CALL_DOUBLE = 36
+_CALL_REDOUBLE = 37
+
+
+def parse_ben_auction(auction: list[str] | None) -> tuple[int, list[int]]:
+    """Parse BEN's auction list (with leading PAD_START) into (dealer_nesw, calls).
+
+    Call encoding matches bridge-bot C++: 0=Pass, 1..35=(level-1)*5+strain+1, 36=X, 37=XX.
+    """
+    if not auction:
+        return 0, []
+    dealer = 0
+    started = False
+    calls: list[int] = []
+    for raw in auction:
+        tok = str(raw).strip().upper()
+        if tok == "PAD_START":
+            if not started:
+                dealer = (dealer + 1) & 3
+            continue
+        if tok == "PAD_END" or not tok:
+            continue
+        started = True
+        if tok in ("PASS", "P"):
+            calls.append(_CALL_PASS)
+        elif tok in ("X", "DBL"):
+            calls.append(_CALL_DOUBLE)
+        elif tok in ("XX", "RDBL"):
+            calls.append(_CALL_REDOUBLE)
+        elif len(tok) >= 2 and "1" <= tok[0] <= "7" and tok[1] in _STRAIN_CH:
+            lvl = int(tok[0])
+            bs = _STRAIN_CH[tok[1]]
+            calls.append((lvl - 1) * 5 + bs + 1)
+    return dealer, calls
 
 
 def ben_card_to_cb(card52: int) -> int:
@@ -231,3 +274,142 @@ def encode_state(
         history = np.zeros((1, K_PLY_DIM), dtype=np.float32)
 
     return state, history, n_plies
+
+
+def encode_rich_state(
+    *,
+    seat: int,
+    declarer: int,
+    cb_strain: int,
+    level: int,
+    doubled: int,
+    decl_vul: bool,
+    own_mask: int,
+    dummy_mask: int,
+    decl_mask: int,
+    dummy_visible: bool,
+    history_records: list[tuple[int, int, int, int]],
+    cur_trick_seats: list[int],
+    cur_trick_cards: list[int],
+    void_suits: list[int],
+    tricks_ns: int,
+    tricks_ew: int,
+    bidinfo_seat: np.ndarray | None = None,
+    auction: list[str] | None = None,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Encode a Bridge position into rich (state[629], history[max(1, total_len), 78], total_len).
+
+    Matches bridge-bot's C++ encodeBridgeRichState bit-for-bit:
+      - [0..585): base canonical state + bidinfo
+      - [585..629): 44 canonical raw-auction summary features
+      - history: chronological [auction calls (up to 32)..., play plies...] of width 78.
+    """
+    base_state, base_hist, n_play = encode_state(
+        seat=seat,
+        declarer=declarer,
+        cb_strain=cb_strain,
+        level=level,
+        doubled=doubled,
+        decl_vul=decl_vul,
+        own_mask=own_mask,
+        dummy_mask=dummy_mask,
+        decl_mask=decl_mask,
+        dummy_visible=dummy_visible,
+        history_records=history_records,
+        cur_trick_seats=cur_trick_seats,
+        cur_trick_cards=cur_trick_cards,
+        void_suits=void_suits,
+        tricks_ns=tricks_ns,
+        tricks_ew=tricks_ew,
+        bidinfo_seat=bidinfo_seat,
+    )
+    state = np.zeros(K_RICH_STATE_DIM, dtype=np.float32)
+    state[:K_STATE_DIM] = base_state
+
+    dealer, calls = parse_ben_auction(auction)
+    n_calls = len(calls)
+
+    if n_calls > 0:
+        opener_rel = -1
+        n_nonpass = 0
+        team_bid_mask = 0
+        has_preempt = False
+        has_slam_try = False
+        max_lvl = [0, 0, 0, 0]
+        first_lvl = [0, 0, 0, 0]
+        has_x = [False, False, False, False]
+        has_xx = [False, False, False, False]
+        prev_lvl = 0
+
+        for ci, call in enumerate(calls):
+            if call == _CALL_PASS:
+                continue
+            caller = (dealer + ci) & 3
+            r = (caller - seat) & 3
+            n_nonpass += 1
+            team_bid_mask |= 1 << (caller & 1)
+            if call == _CALL_DOUBLE:
+                has_x[r] = True
+            elif call == _CALL_REDOUBLE:
+                has_xx[r] = True
+            elif 1 <= call <= 35:
+                lvl = (call - 1) // 5 + 1
+                bs = (call - 1) % 5
+                cbs = 4 if bs == K_NT else canon_suit(bs, cb_strain)
+                state[585 + r * 5 + cbs] = 1.0
+                if opener_rel < 0:
+                    opener_rel = r
+                if first_lvl[r] == 0:
+                    first_lvl[r] = lvl
+                if lvl > max_lvl[r]:
+                    max_lvl[r] = lvl
+                if (prev_lvl == 0 and lvl >= 3) or (prev_lvl > 0 and lvl - prev_lvl >= 2 and lvl >= 3):
+                    has_preempt = True
+                if (lvl == 4 and bs == K_NT) or lvl >= 5:
+                    has_slam_try = True
+                prev_lvl = lvl
+
+        for r in range(4):
+            state[605 + r * 4 + 0] = 1.0 if r == opener_rel else 0.0
+            state[605 + r * 4 + 1] = float(max_lvl[r]) / 7.0
+            state[605 + r * 4 + 2] = 1.0 if has_x[r] else 0.0
+            state[605 + r * 4 + 3] = 1.0 if has_xx[r] else 0.0
+            state[625 + r] = float(first_lvl[r]) / 7.0
+        state[621] = float(min(n_nonpass, 16)) / 16.0
+        state[622] = 1.0 if team_bid_mask == 3 else 0.0
+        state[623] = 1.0 if has_preempt else 0.0
+        state[624] = 1.0 if has_slam_try else 0.0
+
+    auc_start = max(0, n_calls - K_RICH_MAX_AUC)
+    n_auc = n_calls - auc_start
+    total_len = n_auc + n_play
+    if total_len > 0:
+        history = np.zeros((total_len, K_RICH_PLY_DIM), dtype=np.float32)
+        for i in range(n_auc):
+            ci = auc_start + i
+            call = calls[ci]
+            caller = (dealer + ci) & 3
+            history[i, 52 + ((caller - seat) & 3)] = 1.0
+            history[i, 66] = 1.0  # is_bid token
+            if call == _CALL_PASS:
+                history[i, 75] = 1.0
+            elif call == _CALL_DOUBLE:
+                history[i, 76] = 1.0
+            elif call == _CALL_REDOUBLE:
+                history[i, 77] = 1.0
+            elif 1 <= call <= 35:
+                lvl = (call - 1) // 5 + 1
+                bs = (call - 1) % 5
+                history[i, 67 + (lvl - 1)] = 1.0
+                if bs == K_NT:
+                    history[i, 74] = 1.0
+                else:
+                    history[i, 60 + canon_suit(bs, cb_strain)] = 1.0
+                    if cb_strain != K_NT and bs == cb_strain:
+                        history[i, 65] = 1.0
+        if n_play > 0:
+            history[n_auc:, :K_PLY_DIM] = base_hist
+    else:
+        history = np.zeros((1, K_RICH_PLY_DIM), dtype=np.float32)
+
+    return state, history, total_len

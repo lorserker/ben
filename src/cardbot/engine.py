@@ -29,12 +29,15 @@ from bidding import bidding
 from objects import CandidateCard, Card, CardResp
 
 from cardbot.encoder import (
+    K_BIDINFO,
     K_CARDS,
     K_NT,
+    K_RICH_STATE_DIM,
     ben_card_to_cb,
     ben_strain_to_cb,
     canon_card,
     cb_card_to_ben,
+    encode_rich_state,
     encode_state,
     trick_winner_idx,
 )
@@ -59,13 +62,19 @@ def _cb_to_ben_lut(n_cards: int) -> np.ndarray:
 
 @dataclass
 class CardbotConfig:
-    fast_suit: str = "models/onnx/cardbot_fast_suit.onnx"
-    fast_nt: str = "models/onnx/cardbot_fast_nt.onnx"
-    belief_suit: str = "models/onnx/cardbot_belief_suit.onnx"
-    belief_nt: str = "models/onnx/cardbot_belief_nt.onnx"
+    fast_suit: str = "models/onnx/cardbot_v2_fast_suit.onnx"
+    fast_nt: str = "models/onnx/cardbot_v2_fast_nt.onnx"
+    belief_suit: str = "models/onnx/cardbot_v2_belief_suit.onnx"
+    belief_nt: str = "models/onnx/cardbot_v2_belief_nt.onnx"
     worlds: int = 200
     pool: int = 6
     auc_weight: float = 0.45
+    # Weight on the opponents' bids in the auction likelihood (None: same as auc_weight).
+    # Lower it when the opponents play a system BEN's opponent model does not know.
+    auc_weight_opponents: float | None = None
+    # Mask BEN's bidinfo features: "off", "belief" (BeliefNet only) or "all" (BeliefNet and FastPolicy).
+    # The v2.0 BeliefNet was trained with the block zeroed 15% of the time; v1.0 BeliefNet and FastPolicy were not.
+    mask_bidinfo: str = "off"
     belief_weight: float = 0.25
     suit_belief_temp: float = 2.0
     nt_belief_temp: float = 1.0
@@ -189,6 +198,8 @@ class CardbotEngine:
     """Self-contained pure Python + ONNX card-play engine backed by BEN's bidder & DDS."""
 
     def __init__(self, cfg: CardbotConfig, base_path: str = ".") -> None:
+        if cfg.mask_bidinfo not in ("off", "belief", "all"):
+            raise ValueError(f"[cardbot] mask_bidinfo must be off, belief or all, got '{cfg.mask_bidinfo}'")
         self.cfg = cfg
         self.base_path = base_path
         sess_opts = ort.SessionOptions()
@@ -200,7 +211,7 @@ class CardbotEngine:
             if not os.path.exists(full):
                 raise FileNotFoundError(
                     f"Cardbot ONNX model not found: {full}\n"
-                    "The 4 cardbot models ship in models/onnx/cardbot_*.onnx; check the [cardbot] paths in the config"
+                    "The cardbot models ship in models/onnx/ as cardbot_v2_*.onnx (v2.0) and cardbot_*.onnx (v1.0); check the [cardbot] paths in the config"
                 )
             return ort.InferenceSession(full, sess_options=sess_opts, providers=["CPUExecutionProvider"])
 
@@ -211,6 +222,10 @@ class CardbotEngine:
 
         self._fast_suit_in = self.fast_suit.get_inputs()[0].name
         self._fast_nt_in = self.fast_nt.get_inputs()[0].name
+        self._fast_suit_dim = int(self.fast_suit.get_inputs()[0].shape[1])
+        self._fast_nt_dim = int(self.fast_nt.get_inputs()[0].shape[1])
+        self._belief_suit_dim = int(self.belief_suit.get_inputs()[0].shape[1])
+        self._belief_nt_dim = int(self.belief_nt.get_inputs()[0].shape[1])
         # Small LRU-style cache for bidinfo (keyed by (auction, vuln, seat, own_mask))
         self._bidinfo_cache: dict[tuple, np.ndarray] = {}
 
@@ -292,15 +307,16 @@ class CardbotEngine:
         vuln: list[bool],
         models: Any,
         sampler: Any,
-    ) -> np.ndarray:
-        """Exact Bayesian auction log-likelihood summed over hidden seats using BEN's bidder model."""
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Exact Bayesian auction log-likelihood using BEN's bidder model, as (partner, opponents) sums over hidden seats."""
         nw = len(worlds)
-        ll = np.zeros(nw, dtype=np.float64)
+        ll_partner = np.zeros(nw, dtype=np.float64)
+        ll_opp = np.zeros(nw, dtype=np.float64)
         if nw == 0 or not auction or models.bidder_model is None:
-            return ll
+            return ll_partner, ll_opp
         n_steps = binary.calculate_step_bidding(auction)
         if n_steps <= 0:
-            return ll
+            return ll_partner, ll_opp
 
         pad_start = bidding.BID2ID["PAD_START"]
         pad_end = bidding.BID2ID["PAD_END"]
@@ -332,8 +348,28 @@ class CardbotEngine:
                 seat_ll = sampler.cached_rows(ctx, hand_b, _eval_batch)
             else:
                 seat_ll = _eval_batch(hand_b)
-            ll += np.asarray(seat_ll, dtype=np.float64)
-        return ll
+            if partner:
+                ll_partner += np.asarray(seat_ll, dtype=np.float64)
+            else:
+                ll_opp += np.asarray(seat_ll, dtype=np.float64)
+        return ll_partner, ll_opp
+
+    @staticmethod
+    def _weigh_auction_ll(cfg: CardbotConfig, ll_partner: np.ndarray, ll_opp: np.ndarray) -> np.ndarray:
+        """auc_weight on partner's bids, auc_weight_opponents (default: auc_weight) on the opponents' bids."""
+        w_opp = cfg.auc_weight if cfg.auc_weight_opponents is None else cfg.auc_weight_opponents
+        return cfg.auc_weight * ll_partner + w_opp * ll_opp
+
+    @staticmethod
+    def _mask_bidinfo_states(mode: str, fast_state: np.ndarray, belief_state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Zero BEN's bidinfo block in the BeliefNet state ("belief") or in both states ("all"); copies, never in place."""
+        if mode in ("belief", "all"):
+            belief_state = belief_state.copy()
+            belief_state[K_BIDINFO] = 0.0
+        if mode == "all":
+            fast_state = fast_state.copy()
+            fast_state[K_BIDINFO] = 0.0
+        return fast_state, belief_state
 
     def _choose_card(self, *, contract: str, is_decl_vuln: bool, seat_nesw: int, sample_hands_for_review: int = 20, **kwargs: Any) -> CardResp:
         """Cardbot's own pick: its expected raw score per card blended with FastPolicy (no IMP/MP)."""
@@ -428,28 +464,67 @@ class CardbotEngine:
             models=models,
         )
 
-        state, hist_arr, _ = encode_state(
-            seat=seat_nesw,
-            declarer=declarer_nesw,
-            cb_strain=cb_strain,
-            level=level,
-            doubled=doubled,
-            decl_vul=is_decl_vuln,
-            own_mask=own_mask,
-            dummy_mask=dummy_mask,
-            decl_mask=decl_mask,
-            dummy_visible=dummy_visible,
-            history_records=history,
-            cur_trick_seats=cur_seats,
-            cur_trick_cards=cur_cards,
-            void_suits=void_suits,
-            tricks_ns=tricks_ns,
-            tricks_ew=tricks_ew,
-            bidinfo_seat=bidinfo_seat,
-        )
+        fast_dim = self._fast_nt_dim if cb_strain == K_NT else self._fast_suit_dim
+        belief_dim = self._belief_nt_dim if cb_strain == K_NT else self._belief_suit_dim
+        use_rich = (fast_dim == K_RICH_STATE_DIM) or (belief_dim == K_RICH_STATE_DIM)
+
+        if use_rich:
+            state_rich, hist_rich, hist_rich_len = encode_rich_state(
+                seat=seat_nesw,
+                declarer=declarer_nesw,
+                cb_strain=cb_strain,
+                level=level,
+                doubled=doubled,
+                decl_vul=is_decl_vuln,
+                own_mask=own_mask,
+                dummy_mask=dummy_mask,
+                decl_mask=decl_mask,
+                dummy_visible=dummy_visible,
+                history_records=history,
+                cur_trick_seats=cur_seats,
+                cur_trick_cards=cur_cards,
+                void_suits=void_suits,
+                tricks_ns=tricks_ns,
+                tricks_ew=tricks_ew,
+                bidinfo_seat=bidinfo_seat,
+                auction=auction,
+            )
+            state_base, hist_base, hist_base_len = (
+                (state_rich[:585], hist_rich[hist_rich_len - n_plies :, :66] if n_plies > 0 else np.zeros((1, 66), dtype=np.float32), n_plies)
+                if (fast_dim != K_RICH_STATE_DIM or belief_dim != K_RICH_STATE_DIM)
+                else (state_rich, hist_rich, hist_rich_len)
+            )
+            fast_state = state_rich if fast_dim == K_RICH_STATE_DIM else state_base
+            belief_state = state_rich if belief_dim == K_RICH_STATE_DIM else state_base
+            belief_hist = hist_rich if belief_dim == K_RICH_STATE_DIM else hist_base
+            belief_hist_len = hist_rich_len if belief_dim == K_RICH_STATE_DIM else hist_base_len
+        else:
+            fast_state, belief_hist, belief_hist_len = encode_state(
+                seat=seat_nesw,
+                declarer=declarer_nesw,
+                cb_strain=cb_strain,
+                level=level,
+                doubled=doubled,
+                decl_vul=is_decl_vuln,
+                own_mask=own_mask,
+                dummy_mask=dummy_mask,
+                decl_mask=decl_mask,
+                dummy_visible=dummy_visible,
+                history_records=history,
+                cur_trick_seats=cur_seats,
+                cur_trick_cards=cur_cards,
+                void_suits=void_suits,
+                tricks_ns=tricks_ns,
+                tricks_ew=tricks_ew,
+                bidinfo_seat=bidinfo_seat,
+            )
+            belief_state = fast_state
+
+        if bidinfo_seat is not None and self.cfg.mask_bidinfo != "off":
+            fast_state, belief_state = self._mask_bidinfo_states(self.cfg.mask_bidinfo, fast_state, belief_state)
 
         # 1. FastPolicy root prior & tie-breaker probabilities
-        fast_logits = self._run_fast(state, cb_strain)
+        fast_logits = self._run_fast(fast_state, cb_strain)
         legal_logits = np.array([float(fast_logits[canon_card(c, cb_strain)]) for c in legal_cb], dtype=np.float64)
         mx_f = float(legal_logits.max())
         fp_exp = np.exp(np.clip(legal_logits - mx_f, -40.0, 0.0))
@@ -483,7 +558,7 @@ class CardbotEngine:
             marg_canon = np.zeros((K_CARDS, 3), dtype=np.float32)
             for c in range(K_CARDS):
                 marg_canon[canon_card(c, cb_strain)] = m_raw[c]
-            probs_canon = self._run_belief_probs(state, hist_arr, n_plies, marg_canon, cb_strain)
+            probs_canon = self._run_belief_probs(belief_state, belief_hist, belief_hist_len, marg_canon, cb_strain)
             belief_probs_cb = np.zeros((K_CARDS, 3), dtype=np.float64)
             for c in range(K_CARDS):
                 belief_probs_cb[c] = probs_canon[canon_card(c, cb_strain)]
@@ -523,7 +598,7 @@ class CardbotEngine:
 
         # 4. Score worlds: 0.45 * bidder_ll + log(count) [or + 0.25 * belief_ll when enumerated]
         if do_auc:
-            auc_ll = self._score_worlds_auction(
+            ll_partner, ll_opp = self._score_worlds_auction(
                 worlds=worlds,
                 hidden_seats=hsamp.hidden_seats,
                 played_by_seat=played_by_seat,
@@ -533,7 +608,9 @@ class CardbotEngine:
                 models=models,
                 sampler=sampler,
             )
-            ll_tot = self.cfg.auc_weight * auc_ll
+            # Unweighted total kept for BEN's sample quality and review lines
+            auc_ll = ll_partner + ll_opp
+            ll_tot = self._weigh_auction_ll(self.cfg, ll_partner, ll_opp)
         else:
             auc_ll = np.zeros(len(worlds), dtype=np.float64)
             ll_tot = np.zeros(len(worlds), dtype=np.float64)
@@ -606,6 +683,15 @@ class CardbotEngine:
             f"{_mask_to_pbn(ev.worlds[k][0])} {_mask_to_pbn(ev.worlds[k][1])} {_mask_to_pbn(ev.worlds[k][2])} {_mask_to_pbn(ev.worlds[k][3])} - {float(np.exp(np.clip(ev.auc_top[k], -40.0, 0.0))):.5f} {float(ev.weights[k]):.5f}"
             for k in range(n_rev)
         ]
+
+    def fast_scores_nn(self, ev: SimpleNamespace, n_cards_play: int) -> np.ndarray:
+        """Map cardbot's 52-card FastPolicy probabilities onto BEN's n_cards_play (32 or 52) index."""
+        scores = np.zeros(n_cards_play, dtype=np.float32)
+        for cb_c, p in zip(ev.legal_cb, ev.fast_probs):
+            c52 = cb_card_to_ben(cb_c)
+            idx = deck52.card52to32(c52) if n_cards_play == 32 else c52
+            scores[idx] += float(p)
+        return scores
 
     def _pick_from_eval(self, ev: SimpleNamespace, *, contract: str, is_decl_vuln: bool, seat_nesw: int, sample_hands_for_review: int) -> CardResp:
         dd_solved = ev.dd_solved
@@ -705,13 +791,23 @@ class CardbotEngine:
         )
 
     def find_opening_lead(self, bot_lead: Any, auction: list[str], aceking: Any) -> CardResp:
-        """BEN BotLead.find_opening_lead entry point."""
+        """Cardbot's own opening lead (raw-score expectation, no IMP/MP)."""
+        return self._choose_card(
+            **self._lead_args(bot_lead, auction),
+            sample_hands_for_review=getattr(bot_lead.models, "sample_hands_for_review", 20),
+        )
+
+    def evaluate_lead(self, bot_lead: Any, auction: list[str]) -> SimpleNamespace:
+        """Cardbot's solved worlds for BEN's BotLead to score as IMPs or matchpoints (see _evaluate)."""
+        return self._evaluate(**self._lead_args(bot_lead, auction))
+
+    def _lead_args(self, bot_lead: Any, auction: list[str]) -> dict:
         contract = bidding.get_contract(auction)
         declarer_nesw = _NESW.index(contract[-1])
         is_decl_vuln = bool(bot_lead.vuln[declarer_nesw % 2])
         own_mask = _ben_hand52_to_mask(bot_lead.hand52)
         rng = bot_lead.get_random_generator()
-        return self._choose_card(
+        return dict(
             seat_nesw=int(bot_lead.seat),
             contract=contract,
             is_decl_vuln=is_decl_vuln,
@@ -727,7 +823,6 @@ class CardbotEngine:
             sampler=bot_lead.sampler,
             dds=bot_lead.dds,
             rng=rng,
-            sample_hands_for_review=getattr(bot_lead.models, "sample_hands_for_review", 20),
         )
 
     def play_card(
