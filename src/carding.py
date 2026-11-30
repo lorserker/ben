@@ -484,4 +484,19 @@ def select_right_card(hand52, opening_lead, rng, contract, models, verbose):
 
     return opening_lead52
 
+
+def select_lead_card_in_suit(hand52, lead52, rng, contract, models, verbose):
+    """BEN's lead conventions for an opening lead chosen by a solver (e.g. cardbot), which picks the
+    card on double dummy. As in BotLead.find_opening_lead: a small card (8 or lower) is replaced by
+    select_right_card's choice in that suit (lead_from_pips_*); an honour or 9 is moved to the top
+    of its touching sequence in our hand, which double dummy cannot tell apart."""
+    suit, rank = divmod(int(lead52), 13)  # rank 0 = ace
+    lead32 = deck52.card52to32(lead52)
+    if lead32 % 8 > 5:
+        return int(select_right_card(hand52, lead32, rng, contract, models, verbose))
+    suit_cards = np.asarray(hand52).reshape((4, 13))[suit]
+    while rank > 0 and suit_cards[rank - 1]:
+        rank -= 1
+    return suit * 13 + rank
+
         

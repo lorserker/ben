@@ -213,6 +213,44 @@ def test_mask_bidinfo_states() -> None:
         raise AssertionError("invalid mask_bidinfo accepted")
 
 
+def test_select_lead_card_in_suit() -> None:
+    import types
+    from types import SimpleNamespace
+    if "colorama" not in sys.modules:  # carding imports colorama for its printing only
+        try:
+            import colorama  # noqa: F401
+        except ImportError:
+            col = types.ModuleType("colorama")
+            col.Fore = col.Back = col.Style = SimpleNamespace(__getattr__=lambda _: "")
+            col.init = lambda *a, **k: None
+            sys.modules["colorama"] = col
+    import binary
+    import carding
+    import deck52
+
+    hand52 = binary.parse_hand_f(52)("KQJ5.A832.T76.94")
+    models = SimpleNamespace(lead_from_pips_nt="24", lead_from_pips_suit="135")
+    rng = np.random.default_rng(1)
+    S, H, D, C = 0, 13, 26, 39  # BEN52: suit * 13 + rank, rank 0 = ace
+
+    def lead(c52, contract):
+        return carding.select_lead_card_in_suit(hand52, c52, rng, contract, models, False)
+
+    # Honours and 9s: top of the touching sequence in our hand
+    assert lead(S + 2, "4H") == S + 1  # Q from KQJ -> K
+    assert lead(S + 3, "3N") == S + 1  # J from KQJ -> K
+    assert lead(H + 0, "4S") == H + 0  # A stays
+    assert lead(D + 4, "4S") == D + 4  # T from T76 stays (9 not held)
+    assert lead(C + 5, "4S") == C + 5  # 9 from 94 stays
+    # Small cards: BEN's select_right_card for that suit
+    for c52, contract in ((H + 11, "4S"), (D + 8, "3N"), (S + 9, "3N")):
+        expect = int(carding.select_right_card(hand52, deck52.card52to32(c52), np.random.default_rng(1), contract, models, False))
+        got = carding.select_lead_card_in_suit(hand52, c52, np.random.default_rng(1), contract, models, False)
+        assert got == expect and got // 13 == c52 // 13 and hand52.reshape(-1)[got] == 1
+    # Small trump: lowest trump
+    assert lead(H + 11, "4H") == H + 12
+
+
 def test_rich_encoder_shapes_and_auction() -> None:
     from cardbot.encoder import K_RICH_PLY_DIM, K_RICH_STATE_DIM, encode_rich_state, parse_ben_auction
 
@@ -269,5 +307,6 @@ if __name__ == "__main__":
     test_fast_scores_nn()
     test_auction_ll_opponent_weight()
     test_mask_bidinfo_states()
+    test_select_lead_card_in_suit()
     test_rich_encoder_shapes_and_auction()
     print("All cardbot unit tests passed!")

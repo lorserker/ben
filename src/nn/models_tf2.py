@@ -657,6 +657,7 @@ class Models:
         models.cardbot_ben_dd_declaring = conf.getboolean('cardbot', 'cardbot_ben_dd_declaring', fallback=False)
         models.cardbot_ben_dd_defending = conf.getboolean('cardbot', 'cardbot_ben_dd_defending', fallback=False)
         models.cardbot_weight = conf.getfloat('cardbot', 'cardbot_weight', fallback=0.5)
+        models.cardbot_lead_carding = conf.getboolean('cardbot', 'cardbot_lead_carding', fallback=True)
         if models.cardbot_own_pick and (models.cardbot_ben_dd_declaring or models.cardbot_ben_dd_defending):
             raise ValueError("[cardbot] cardbot_own_pick cannot be blended with BEN's DD: set cardbot_ben_dd_declaring/defending = False")
         for side in ('declaring', 'defending'):

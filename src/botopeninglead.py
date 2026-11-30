@@ -177,8 +177,16 @@ class BotLead:
             candidate_cards.sort(key=lambda c: (c.expected_score_imp, round(c.insta_score, 3)), reverse=True)
             who = "Cardbot-IMP"
 
+        # Cardbot picks the suit; BEN's lead conventions pick the card within it
+        lead52 = candidate_cards[0].card.code()
+        if getattr(self.models, 'cardbot_lead_carding', True):
+            carded52 = carding.select_lead_card_in_suit(self.hand52, lead52, self.get_random_generator(), contract, self.models, self.verbose)
+            if carded52 != lead52:
+                who += "+carding"
+            lead52 = carded52
+
         return CardResp(
-            card=candidate_cards[0].card,
+            card=Card.from_code(int(lead52)),
             candidates=candidate_cards,
             samples=self.models.cardbot.review_samples(ev, getattr(self.models, "sample_hands_for_review", 20)),
             shape=-1,
