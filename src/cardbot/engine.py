@@ -29,6 +29,7 @@ from bidding import bidding
 from objects import CandidateCard, Card, CardResp
 
 from cardbot.encoder import (
+    K_BIDINFO,
     K_CARDS,
     K_NT,
     K_RICH_STATE_DIM,
@@ -68,6 +69,12 @@ class CardbotConfig:
     worlds: int = 200
     pool: int = 6
     auc_weight: float = 0.45
+    # Weight on the opponents' bids in the auction likelihood (None: same as auc_weight).
+    # Lower it when the opponents play a system BEN's opponent model does not know.
+    auc_weight_opponents: float | None = None
+    # Mask BEN's bidinfo features: "off", "belief" (BeliefNet only) or "all" (BeliefNet and FastPolicy).
+    # BeliefNet was trained with the block zeroed 15% of the time; FastPolicy was not.
+    mask_bidinfo: str = "off"
     belief_weight: float = 0.25
     suit_belief_temp: float = 2.0
     nt_belief_temp: float = 1.0
@@ -191,6 +198,8 @@ class CardbotEngine:
     """Self-contained pure Python + ONNX card-play engine backed by BEN's bidder & DDS."""
 
     def __init__(self, cfg: CardbotConfig, base_path: str = ".") -> None:
+        if cfg.mask_bidinfo not in ("off", "belief", "all"):
+            raise ValueError(f"[cardbot] mask_bidinfo must be off, belief or all, got '{cfg.mask_bidinfo}'")
         self.cfg = cfg
         self.base_path = base_path
         sess_opts = ort.SessionOptions()
@@ -298,15 +307,16 @@ class CardbotEngine:
         vuln: list[bool],
         models: Any,
         sampler: Any,
-    ) -> np.ndarray:
-        """Exact Bayesian auction log-likelihood summed over hidden seats using BEN's bidder model."""
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Exact Bayesian auction log-likelihood using BEN's bidder model, as (partner, opponents) sums over hidden seats."""
         nw = len(worlds)
-        ll = np.zeros(nw, dtype=np.float64)
+        ll_partner = np.zeros(nw, dtype=np.float64)
+        ll_opp = np.zeros(nw, dtype=np.float64)
         if nw == 0 or not auction or models.bidder_model is None:
-            return ll
+            return ll_partner, ll_opp
         n_steps = binary.calculate_step_bidding(auction)
         if n_steps <= 0:
-            return ll
+            return ll_partner, ll_opp
 
         pad_start = bidding.BID2ID["PAD_START"]
         pad_end = bidding.BID2ID["PAD_END"]
@@ -338,8 +348,28 @@ class CardbotEngine:
                 seat_ll = sampler.cached_rows(ctx, hand_b, _eval_batch)
             else:
                 seat_ll = _eval_batch(hand_b)
-            ll += np.asarray(seat_ll, dtype=np.float64)
-        return ll
+            if partner:
+                ll_partner += np.asarray(seat_ll, dtype=np.float64)
+            else:
+                ll_opp += np.asarray(seat_ll, dtype=np.float64)
+        return ll_partner, ll_opp
+
+    @staticmethod
+    def _weigh_auction_ll(cfg: CardbotConfig, ll_partner: np.ndarray, ll_opp: np.ndarray) -> np.ndarray:
+        """auc_weight on partner's bids, auc_weight_opponents (default: auc_weight) on the opponents' bids."""
+        w_opp = cfg.auc_weight if cfg.auc_weight_opponents is None else cfg.auc_weight_opponents
+        return cfg.auc_weight * ll_partner + w_opp * ll_opp
+
+    @staticmethod
+    def _mask_bidinfo_states(mode: str, fast_state: np.ndarray, belief_state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Zero BEN's bidinfo block in the BeliefNet state ("belief") or in both states ("all"); copies, never in place."""
+        if mode in ("belief", "all"):
+            belief_state = belief_state.copy()
+            belief_state[K_BIDINFO] = 0.0
+        if mode == "all":
+            fast_state = fast_state.copy()
+            fast_state[K_BIDINFO] = 0.0
+        return fast_state, belief_state
 
     def _choose_card(self, *, contract: str, is_decl_vuln: bool, seat_nesw: int, sample_hands_for_review: int = 20, **kwargs: Any) -> CardResp:
         """Cardbot's own pick: its expected raw score per card blended with FastPolicy (no IMP/MP)."""
@@ -490,6 +520,9 @@ class CardbotEngine:
             )
             belief_state = fast_state
 
+        if bidinfo_seat is not None and self.cfg.mask_bidinfo != "off":
+            fast_state, belief_state = self._mask_bidinfo_states(self.cfg.mask_bidinfo, fast_state, belief_state)
+
         # 1. FastPolicy root prior & tie-breaker probabilities
         fast_logits = self._run_fast(fast_state, cb_strain)
         legal_logits = np.array([float(fast_logits[canon_card(c, cb_strain)]) for c in legal_cb], dtype=np.float64)
@@ -565,7 +598,7 @@ class CardbotEngine:
 
         # 4. Score worlds: 0.45 * bidder_ll + log(count) [or + 0.25 * belief_ll when enumerated]
         if do_auc:
-            auc_ll = self._score_worlds_auction(
+            ll_partner, ll_opp = self._score_worlds_auction(
                 worlds=worlds,
                 hidden_seats=hsamp.hidden_seats,
                 played_by_seat=played_by_seat,
@@ -575,7 +608,9 @@ class CardbotEngine:
                 models=models,
                 sampler=sampler,
             )
-            ll_tot = self.cfg.auc_weight * auc_ll
+            # Unweighted total kept for BEN's sample quality and review lines
+            auc_ll = ll_partner + ll_opp
+            ll_tot = self._weigh_auction_ll(self.cfg, ll_partner, ll_opp)
         else:
             auc_ll = np.zeros(len(worlds), dtype=np.float64)
             ll_tot = np.zeros(len(worlds), dtype=np.float64)

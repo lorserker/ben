@@ -21,6 +21,8 @@ K_PLY_DIM = 66
 K_RICH_PLY_DIM = 78
 K_RICH_MAX_AUC = 32
 K_NT = 4
+# BEN bidinfo block (3 HCP + 3x4 suit lengths) inside both the 585 and 629 state vectors
+K_BIDINFO = slice(570, 585)
 
 _STRAIN_CH = {"C": 0, "D": 1, "H": 2, "S": 3, "N": 4}
 _CALL_PASS = 0

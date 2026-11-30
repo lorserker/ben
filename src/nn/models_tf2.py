@@ -674,6 +674,9 @@ class Models:
                 worlds=conf.getint('cardbot', 'worlds', fallback=200),
                 pool=conf.getint('cardbot', 'pool', fallback=6),
                 auc_weight=conf.getfloat('cardbot', 'auc_weight', fallback=0.45),
+                auc_weight_opponents=(conf.getfloat('cardbot', 'auc_weight_opponents')
+                                      if conf.has_option('cardbot', 'auc_weight_opponents') else None),
+                mask_bidinfo=conf.get('cardbot', 'mask_bidinfo', fallback='off'),
                 belief_weight=conf.getfloat('cardbot', 'belief_weight', fallback=0.25),
                 suit_belief_temp=conf.getfloat('cardbot', 'suit_belief_temp', fallback=2.0),
                 nt_belief_temp=conf.getfloat('cardbot', 'nt_belief_temp', fallback=1.0),

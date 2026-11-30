@@ -172,6 +172,47 @@ def test_fast_scores_nn() -> None:
     assert abs(float(s52[12]) - 0.15) < 1e-6
 
 
+def test_auction_ll_opponent_weight() -> None:
+    from cardbot.engine import CardbotConfig, CardbotEngine
+
+    ll_p = np.array([-1.0, -2.0])
+    ll_o = np.array([-4.0, -8.0])
+    # Default: opponents weighted like partner (the previous single auc_weight behaviour)
+    cfg = CardbotConfig(auc_weight=0.45)
+    assert np.allclose(CardbotEngine._weigh_auction_ll(cfg, ll_p, ll_o), 0.45 * (ll_p + ll_o))
+    # Opponents' bids ignored
+    cfg = CardbotConfig(auc_weight=0.45, auc_weight_opponents=0.0)
+    assert np.allclose(CardbotEngine._weigh_auction_ll(cfg, ll_p, ll_o), 0.45 * ll_p)
+    cfg = CardbotConfig(auc_weight=0.45, auc_weight_opponents=0.1)
+    assert np.allclose(CardbotEngine._weigh_auction_ll(cfg, ll_p, ll_o), 0.45 * ll_p + 0.1 * ll_o)
+
+
+def test_mask_bidinfo_states() -> None:
+    from cardbot.encoder import K_BIDINFO
+    from cardbot.engine import CardbotConfig, CardbotEngine
+
+    for dim in (K_STATE_DIM, 629):
+        shared = np.ones(dim, dtype=np.float32)  # v1 path: fast_state is belief_state
+        f, b = CardbotEngine._mask_bidinfo_states("off", shared, shared)
+        assert f is shared and b is shared
+
+        f, b = CardbotEngine._mask_bidinfo_states("belief", shared, shared)
+        assert np.all(b[K_BIDINFO] == 0.0) and b.sum() == dim - 15
+        assert np.all(f == 1.0)
+        assert np.all(shared == 1.0)  # never masked in place
+
+        f, b = CardbotEngine._mask_bidinfo_states("all", shared, shared)
+        assert np.all(f[K_BIDINFO] == 0.0) and np.all(b[K_BIDINFO] == 0.0)
+        assert f.sum() == dim - 15 and np.all(shared == 1.0)
+
+    try:
+        CardbotEngine(CardbotConfig(mask_bidinfo="opponents"))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("invalid mask_bidinfo accepted")
+
+
 def test_rich_encoder_shapes_and_auction() -> None:
     from cardbot.encoder import K_RICH_PLY_DIM, K_RICH_STATE_DIM, encode_rich_state, parse_ben_auction
 
@@ -226,5 +267,7 @@ if __name__ == "__main__":
     test_encoder_shapes()
     test_cardbot_role()
     test_fast_scores_nn()
+    test_auction_ll_opponent_weight()
+    test_mask_bidinfo_states()
     test_rich_encoder_shapes_and_auction()
     print("All cardbot unit tests passed!")
