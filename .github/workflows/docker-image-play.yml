@@ -62,12 +62,8 @@ jobs:
           fi
           # A fully determined two-card ending the Linux PIMC once scored impossibly
           # (0.8.8.7); see the script's docstring.
-          # Below 8 cores BGA's fixed DDS thread-index pool (0-7) makes PIMC score some
-          # samples as 0 tricks, so only the card is judged there; .51 and .106 run
-          # the full check before they take the image. Remove once BGA is fixed.
           if [ -n "$ok" ]; then
-            if [ "$(nproc)" -ge 8 ]; then card_only=; else card_only=--card-only; fi
-            python3 .github/scripts/check_trick12.py $card_only http://localhost:8085 || ok=
+            python3 .github/scripts/check_trick12.py http://localhost:8085 || ok=
           fi
           if [ -z "$ok" ]; then
             docker logs --tail 50 smoke
