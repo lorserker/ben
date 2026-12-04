@@ -19,6 +19,16 @@ robocopy ..\BBA\CC "BBA\BBA\CC" Robo-Sayc.bbsa
 robocopy ..\BBA\CC "BBA\BBA\CC" Shark-Sayc.bbsa
 robocopy ..\BBA\CC "BBA\BBA\CC" WBridge5-Sayc.bbsa
 robocopy ..\BBA\CC "BBA\BBA\CC" WJ.bbsa
+rem the cards config\opponent refers to
+robocopy ..\BBA\CC "BBA\BBA\CC" BBA-ZBridge.bbsa
+robocopy ..\BBA\CC "BBA\BBA\CC" BRL-Sayc.bbsa
+robocopy ..\BBA\CC "BBA\BBA\CC" Jethro.bbsa
+robocopy ..\BBA\CC "BBA\BBA\CC" Meadowlark.bbsa
+robocopy ..\BBA\CC "BBA\BBA\CC" Meckwell.bbsa
+robocopy ..\BBA\CC "BBA\BBA\CC" MortyAI.bbsa
+robocopy ..\BBA\CC "BBA\BBA\CC" Natural.bbsa
+robocopy ..\BBA\CC "BBA\BBA\CC" Tenace.bbsa
+robocopy ..\BBA\CC "BBA\BBA\CC" WBridge5-21GF.bbsa
 
 robocopy ..\src\config\opponent "BBA\config\opponent" /E
 
@@ -47,6 +57,7 @@ robocopy ..\models\TF2Models "BBA\models\TF2Models" /E decl_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E BEN-*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Blue*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Brill-21GF-*
+robocopy ..\models\TF2Models "BBA\models\TF2Models" /E binfo-WJ_* binfo-meckwell_* binfo-brl_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E *-acol_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E *-pidgin_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E GIB-*

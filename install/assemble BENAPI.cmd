@@ -20,6 +20,7 @@ robocopy ..\models\TF2Models "BENAPI\models\TF2Models" BEN-*8730*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" BEN-*8744*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" BlueChip-*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Brill-21GF-*
+robocopy ..\models\TF2Models "BENAPI\models\TF2Models" binfo-WJ_* binfo-meckwell_* binfo-brl_*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" GIB-21GF-*8712*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" *-acol_*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" *-pidgin_*
