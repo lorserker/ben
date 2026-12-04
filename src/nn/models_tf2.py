@@ -642,6 +642,9 @@ class Models:
         # Card play by the neural network alone: no double dummy, PIMC or SuitC. For measuring
         # the play models themselves; off by default.
         models.play_nn_only = conf.getboolean('cardplay', 'play_nn_only', fallback=False)
+        # Declarer on lead, best cards tied double dummy: prefer giving up the trick that must be
+        # lost now (from this trick, 1-13; 0 = off). See CardPlayer.prefer_losing_trick_now
+        models.lose_trick_early_from_trick = conf.getint('cardplay', 'lose_trick_early_from_trick', fallback=9)
         models.opponent_binfo_model = opponent_binfo_model
         # Cardbot (bridge-bot / cardbot-framework): a card-play engine beside PIMC and ACE; off by default.
         # It samples and solves its own worlds; BEN scores them as IMPs or matchpoints and may blend
@@ -660,12 +663,19 @@ class Models:
         models.cardbot_lead_carding = conf.getboolean('cardbot', 'cardbot_lead_carding', fallback=True)
         if models.cardbot_own_pick and (models.cardbot_ben_dd_declaring or models.cardbot_ben_dd_defending):
             raise ValueError("[cardbot] cardbot_own_pick cannot be blended with BEN's DD: set cardbot_ben_dd_declaring/defending = False")
+        # The play engine BENCB (the API's playEngine) is cardbot on the sides switched on above.
+        # cardbot_default = False loads cardbot for the requests that ask for BENCB, but plays as
+        # BEN (PIMC/ACE as configured) otherwise.
+        models.cardbot_sides = {side: getattr(models, f'cardbot_use_{side}') for side in ('declaring', 'defending', 'lead')}
+        if not conf.getboolean('cardbot', 'cardbot_default', fallback=True):
+            for side in models.cardbot_sides:
+                setattr(models, f'cardbot_use_{side}', False)
         for side in ('declaring', 'defending'):
             if getattr(models, f'cardbot_use_{side}') and (getattr(models, f'pimc_use_{side}') or getattr(models, f'ace_use_{side}')):
                 raise ValueError(f"[cardbot] cardbot_use_{side} and PIMC/ACE {side} are both on: turn one off")
         models.use_cardbot = models.cardbot_use_declaring or models.cardbot_use_defending or models.cardbot_use_lead
         models.cardbot = None
-        if models.use_cardbot:
+        if any(models.cardbot_sides.values()):
             from cardbot import CardbotConfig, CardbotEngine
             cb_cfg = CardbotConfig(
                 fast_suit=conf.get('cardbot', 'fast_suit', fallback='models/onnx/cardbot_v2_fast_suit.onnx'),
@@ -679,6 +689,8 @@ class Models:
                                       if conf.has_option('cardbot', 'auc_weight_opponents') else None),
                 mask_bidinfo=conf.get('cardbot', 'mask_bidinfo', fallback='off'),
                 belief_weight=conf.getfloat('cardbot', 'belief_weight', fallback=0.25),
+                play_weight=conf.getfloat('cardbot', 'play_weight', fallback=0.5),
+                play_floor=conf.getfloat('cardbot', 'play_floor', fallback=1e-3),
                 suit_belief_temp=conf.getfloat('cardbot', 'suit_belief_temp', fallback=2.0),
                 nt_belief_temp=conf.getfloat('cardbot', 'nt_belief_temp', fallback=1.0),
                 policy_blend=conf.getfloat('cardbot', 'policy_blend', fallback=0.04),

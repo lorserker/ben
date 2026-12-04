@@ -1333,6 +1333,7 @@ class Sample:
         hidden_1_i, hidden_2_i = [(3, 2), (0, 2), (0, 3), (2, 0)][player_i]
 
         # If no n_samples we are using cheat mode, where all cards are known
+        exhaustive = False
         if n_samples > 0:
             # sample the unknown cards
             public_hand_i = 3 if player_i == 1 else 1
@@ -1353,7 +1354,8 @@ class Sample:
             h_2_nesw = player_to_nesw_i(hidden_2_i, contract)
             # With 7 cards left we can generate all possible combinations
             worlds =  []
-            if hidden_cards_no <= self.max_unknown_cards_for_sampling:
+            exhaustive = hidden_cards_no <= self.max_unknown_cards_for_sampling
+            if exhaustive:
                 if models.alphamju_declaring and (player_i == 1 or player_i == 3) and trick_i > models.alphamju_trick:
                     # Generate all worlds for alphamju
                     # Played cards
@@ -1613,10 +1615,27 @@ class Sample:
         else:
             discard_scores = np.ones(bidding_states[0].shape[0], dtype=np.float32)
 
-        # With only few cards left we will not filter the samples according to the bidding.
-        # We do find only unique, and when starting trick 11 we do not have more than 20 possible combinations
-        # As we are using probability for bidding, play etc it seems OK just to take what we have left
-        if trick_i + 1 <= 10:
+        # When every possible layout was generated (exhaustive, and always from trick 11) the
+        # real deal is among them, so if any layout fits the bidding the others are impossible
+        # and are dropped. Without this they were all kept: the fallbacks below pad with
+        # layouts that contradict the bidding, and the bidding score is not used for weighting
+        # when the average score (quality) is below 0.5, so they all counted equally.
+        # Board 6 (3NT, East opened 1H): 1 of 70 layouts at trick 10 and 1 of 20 at trick 11
+        # fit, and BEN cashed hearts instead of driving out East's club ace.
+        # (Up to trick 10 only when the fallbacks below would pad: with enough fitting layouts
+        # they already keep just those, drawn at random weighted by the scores.)
+        valid_mask = sorted_min_bid_scores > self.bidding_threshold_sampling
+        n_fit = valid_mask.sum()
+        if 0 < n_fit < bidding_states[0].shape[0] and (trick_i + 1 > 10 or (exhaustive and n_fit < self.sample_hands_play)):
+            if self.verbose:
+                print(f"All layouts generated: keeping {valid_mask.sum()} of {bidding_states[0].shape[0]} that fit the bidding")
+            bidding_states = [state[valid_mask] for state in bidding_states]
+            lead_scores = lead_scores[valid_mask]
+            play_scores = play_scores[valid_mask]
+            logical_play_scores = logical_play_scores[valid_mask]
+            discard_scores = discard_scores[valid_mask]
+            sorted_min_bid_scores = sorted_min_bid_scores[valid_mask]
+        elif trick_i + 1 <= 10:
             # trusting the bidding after sampling cards
             # This could probably be set based on number of deals matching or sorted
             if valid_bidding_samples >= self.sample_hands_play: 
@@ -1723,7 +1742,7 @@ class Sample:
                     if self.verbose:
                         print("Enough samples above threshold: ",self.bid_accept_play_threshold)
 
-                    valid_mask = sorted_min_bid_scores > self.bid_accept_play_threshold    
+                    valid_mask = sorted_min_bid_scores > self.bid_accept_play_threshold
                     bidding_states = [state[valid_mask] for state in bidding_states]
                     lead_scores = lead_scores[valid_mask]
                     play_scores = play_scores[valid_mask]

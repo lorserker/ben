@@ -9,6 +9,7 @@ robocopy ..\BBA\CC "BBA\BBA\CC" BBA-SAYC.bbsa
 robocopy ..\BBA\CC "BBA\BBA\CC" BEN-21GF.bbsa
 robocopy ..\BBA\CC "BBA\BBA\CC" BEN-Sayc.bbsa
 robocopy ..\BBA\CC "BBA\BBA\CC" BlueChip-Sayc.bbsa
+robocopy ..\BBA\CC "BBA\BBA\CC" Brill-21GF.bbsa
 robocopy ..\BBA\CC "BBA\BBA\CC" GIB-21GF.bbsa
 robocopy ..\BBA\CC "BBA\BBA\CC" GIB-BBO.bbsa
 robocopy ..\BBA\CC "BBA\BBA\CC" Lia-21GF.bbsa
@@ -24,13 +25,16 @@ robocopy ..\src\config\opponent "BBA\config\opponent" /E
 robocopy ..\src\config "BBA\config" BBA-21GF.conf
 robocopy ..\src\config "BBA\config" BBA-SAYC.conf
 robocopy ..\src\config "BBA\config" BEN-21GF.conf
+robocopy ..\src\config "BBA\config" BEN-Acol.conf
+robocopy ..\src\config "BBA\config" BENCB.conf
 robocopy ..\src\config "BBA\config" BEN-Sayc.conf
 robocopy ..\src\config "BBA\config" GIB-BBO.conf
 
 robocopy ..\src\config\Robots "BBA\config" BlueChip-Sayc.conf
+robocopy ..\src\config\Robots "BBA\config" Brill-21GF.conf
 robocopy ..\src\config\Robots "BBA\config" GIB-21GF.conf
 robocopy ..\src\config\Robots "BBA\config" Lia-21GF.conf
-robocopy ..\src\config\Robots "BBA\config" QPlus-21GF.conf
+robocopy ..\src\config\Robots "BBA\config" Q-Plus-21GF.conf
 robocopy ..\src\config\Robots "BBA\config" Robo-Sayc.conf
 robocopy ..\src\config\Robots "BBA\config" Shark-Sayc.conf
 robocopy ..\src\config\Robots "BBA\config" WBridge5-Sayc.conf
@@ -42,6 +46,9 @@ robocopy ..\models\TF2Models "BBA\models\TF2Models" /E dummy_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E decl_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E BEN-*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Blue*
+robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Brill-21GF-*
+robocopy ..\models\TF2Models "BBA\models\TF2Models" /E *-acol_*
+robocopy ..\models\TF2Models "BBA\models\TF2Models" /E *-pidgin_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E GIB-*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Lia-*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E MicroBridge-*
@@ -53,6 +60,8 @@ robocopy ..\models\TF2Models "BBA\models\TF2Models" /E SD_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E RPDD_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Contract*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Trick*
+rem cardbot (config\BENCB.conf): the v2.0 ONNX models
+robocopy ..\models\onnx "BBA\models\onnx" cardbot_v2_*
 robocopy dist\TMCGUI "BBA" /E
 robocopy dist\table_manager_client "BBA" /E
 robocopy dist\table_manager_client\_internal\bin "BBA\bin" /E

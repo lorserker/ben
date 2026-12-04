@@ -19,6 +19,10 @@ robocopy ..\BBA\CC "BENAPI\BBA\CC" /E
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" BEN-*8730*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" BEN-*8744*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" BlueChip-*
+robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Brill-21GF-*
+robocopy ..\models\TF2Models "BENAPI\models\TF2Models" GIB-21GF-*8712*
+robocopy ..\models\TF2Models "BENAPI\models\TF2Models" *-acol_*
+robocopy ..\models\TF2Models "BENAPI\models\TF2Models" *-pidgin_*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" GIB-*8730*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" GIB-*8744*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Lia-*8730*
@@ -36,6 +40,8 @@ robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Contract*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Trick*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" SD_*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" RPDD_*
+rem cardbot (config\BENCB.conf): the v2.0 ONNX models
+robocopy ..\models\onnx "BENAPI\models\onnx" cardbot_v2_*
 robocopy dist\gameapi "BENAPI" /E
 robocopy ..\src\nn "BENAPI\nn" *tf2.py* keras_compat.py
 robocopy ..\bin "BENAPI\bin" /E

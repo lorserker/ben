@@ -40,6 +40,8 @@ ADD src/bba /app/bba/
 ADD src/pimc /app/pimc/
 ADD src/suitc /app/suitc/
 ADD src/openinglead /app/openinglead/
+# cardbot: sample.py and botcardplayer.py import it at start-up; config/BENCB.conf plays with it
+ADD src/cardbot /app/cardbot/
 
 # Native libraries — Linux only (Windows DLLs, macOS dylibs, BGA windows/macos dropped)
 # dds3-linux/ holds the DDS 3.1.0 solver extension - it MUST be built for this

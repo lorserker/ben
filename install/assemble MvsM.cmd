@@ -13,6 +13,10 @@ robocopy ..\BBA\CC "MvsM\BBA\CC" /E
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" BEN-*8730*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" BEN-*8744*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" BlueChip-*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" Brill-21GF-*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" GIB-21GF-*8712*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" *-acol_*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" *-pidgin_*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" GIB-*8730*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" GIB-*8744*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" Lia-*8730*
@@ -30,6 +34,8 @@ robocopy ..\models\TF2Models "MvsM\models\TF2Models" Contract*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" Trick*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" SD_*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" RPDD_*
+rem cardbot (config\BENCB.conf): the v2.0 ONNX models
+robocopy ..\models\onnx "MvsM\models\onnx" cardbot_v2_*
 robocopy dist\TMCGUI "MvsM" /E
 robocopy dist\table_manager_client "MvsM" /E
 robocopy dist\table_manager_client\_internal\bin "MvsM\bin" /E

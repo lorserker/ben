@@ -14,6 +14,10 @@ What can change per request:
 - ourCarding: the rule for which pip BEN leads (see carding.select_right_card).
 - theirCarding: accepted, but BEN reads every opening lead with one fixed table
   (openinglead.validate_lead) and has no signalling logic, so it changes nothing yet.
+- playEngine: BEN's own card play, or cardbot's (see ENGINES). BEN's own parameter, not
+  the Seat Robot API's.
+
+Names are compared without regard to case, and old names are accepted as aliases.
 """
 import copy
 import os
@@ -30,14 +34,97 @@ CARDINGS = {
 
 PARAMETERS = ("ourSystem", "theirSystem", "ourCarding", "theirCarding")
 
+# Card-play engines a request may choose with playEngine. Both bid alike; they differ in the play.
+ENGINES = {
+    "BEN": "BEN's own card play: neural network and double dummy, with PIMC/ACE as configured",
+    "BENCB": "cardbot (bridge-bot BeliefNet worlds) plays the cards, scored by BEN, as [cardbot] says",
+}
+
+
+def play_engines(models):
+    """The engines this server can play: BENCB only when cardbot is loaded."""
+    return [name for name in ENGINES if name == "BEN" or getattr(models, "cardbot", None) is not None]
+
+
+def default_engine(models):
+    return "BENCB" if getattr(models, "use_cardbot", False) else "BEN"
+
+
+def apply_play_engine(models, name):
+    """Switch a request's copy of models to the engine named (None: the server's default). Returns
+    the engine's name. Raises UnknownName for an engine this server cannot play."""
+    name = (name or "").strip().upper() or default_engine(models)
+    if name not in play_engines(models):
+        raise UnknownName(f"Unknown playEngine '{name}'. This server plays: {', '.join(play_engines(models))}")
+    if name == default_engine(models):
+        return name
+    sides = getattr(models, "cardbot_sides", {})
+    for side in ("declaring", "defending", "lead"):
+        on = name == "BENCB" and sides.get(side, False)
+        setattr(models, f"cardbot_use_{side}", on)
+        if on and side != "lead":
+            # cardbot replaces PIMC/ACE on its sides
+            setattr(models, f"pimc_use_{side}", False)
+            setattr(models, f"ace_use_{side}", False)
+    models.use_cardbot = name == "BENCB"
+    return name
+
+# The Seat Robot API's lead fields (GET /carding) for each pip rule of carding.select_right_card.
+# The network picks the lead at 32-card resolution (AKQJT98x); these rules choose the small card.
+LEAD_RULES = {
+    # lead_pip_24: Tx -> T, Hx -> top, three cards -> top if the top two touch, else the second,
+    # four or more -> the second without an honour, the fourth best with one
+    "24": {"length": "fourthBestFromHonours", "secondFromNothing": True, "fromDoubleton": "top",
+           "fromThreeSmall": "middle", "fromFourSmall": "second", "fromFiveSmall": "second", "fromHxx": "second"},
+    # lead_pip_135: top from a doubleton, 3rd best from three or four cards, 5th best from five or more
+    "135": {"length": "thirdFifth", "secondFromNothing": False, "fromDoubleton": "top",
+            "fromThreeSmall": "lowest", "fromFourSmall": "asLength", "fromFiveSmall": "asLength", "fromHxx": "lowest"},
+    # Notrump only: top from a doubleton, the second highest without an honour (Q or better), else lowest
+    "attitude": {"length": "attitude", "secondFromNothing": True, "fromDoubleton": "top",
+                 "fromThreeSmall": "middle", "fromFourSmall": "second", "fromFiveSmall": "second", "fromHxx": "lowest"},
+}
+
+
+def carding_description(name, lead_from_pips_nt, lead_from_pips_suit):
+    """GET /carding: BEN's leads and signals in the Seat Robot API's shape, from the pip rules
+    BEN actually applies. A field BEN has no rule for is None ("not said")."""
+    def leads(rule, suit_contract):
+        fields = dict(LEAD_RULES.get(rule) or {"length": "arbitrary"})
+        if rule == "attitude" and suit_contract:
+            # select_right_card has no attitude rule against a suit: the pip is random
+            fields = {"length": "arbitrary"}
+        fields["touchingHonours"] = "top"
+        fields["fromAK"] = "ace" if suit_contract else None
+        return fields
+    no_signal = {"suit": "none", "notrump": "none"}
+    return {
+        "carding": name,
+        "leads": {"suit": leads(lead_from_pips_suit, True), "notrump": leads(lead_from_pips_nt, False)},
+        "signals": {
+            "onPartnersLead": no_signal, "onDeclarersLead": no_signal, "discards": no_signal,
+            "attitude": None, "count": None, "trumpSignal": "none",
+            "countOnKingQueenLead": False, "suitPreferenceOnAceLead": False, "suitPreferenceWhenGivingRuff": False,
+        },
+        "reads": {"honourLeads": None, "lengthLeads": None, "attitude": False, "count": False},
+        "source": "BEN src/carding.py select_right_card, with lead_from_pips_nt = "
+                  f"{lead_from_pips_nt} and lead_from_pips_suit = {lead_from_pips_suit}",
+        "notes": [
+            "The network chooses the lead at 32-card resolution (AKQJT98x); the pip rules choose the "
+            "card only when it picks a small one, and an honour is led from the top of its sequence.",
+            "A trump lead is the lowest pip. BEN plays no signals: its other cards are chosen by the "
+            "play engine, and it reads no signals from partner.",
+        ],
+    }
+
 
 class UnknownName(ValueError):
     """A request named a system or carding this server does not know (answered with 400)."""
 
 
 class System:
-    def __init__(self, name, cc, plays, bidder_model, info_model):
-        self.name = name
+    def __init__(self, name, cc, plays, bidder_model, info_model, aliases=()):
+        self.name = name        # as systems.conf spells it; looked up in upper case
+        self.aliases = aliases
         self.cc = cc
         self.plays = plays
         self.bidder_model = bidder_model
@@ -46,8 +133,24 @@ class System:
 
 class Systems:
     def __init__(self, systems, defaults):
-        self.systems = systems
+        self.systems = systems      # by upper-case name
         self.defaults = defaults
+        self.aliases = {}           # upper-case old name -> upper-case name
+        for key, system in systems.items():
+            for alias in system.aliases:
+                if alias.upper() in systems or alias.upper() in self.aliases or alias.upper() in CARDINGS:
+                    raise ValueError(f"System {system.name}: alias {alias} is already a name")
+                self.aliases[alias.upper()] = key
+
+    def resolve(self, name):
+        """The upper-case key of a system name or alias ("" for none)."""
+        name = (name or "").strip().upper()
+        return self.aliases.get(name, name)
+
+    def display_name(self, name):
+        """A system name or alias as GET / lists it (the name unchanged if unknown)."""
+        system = self.systems.get(self.resolve(name))
+        return system.name if system is not None else (name or "").strip().upper()
 
     @classmethod
     def load(cls, filename, configuration, models, base_path, verbose=False):
@@ -92,7 +195,8 @@ class Systems:
             info_model = load_model(section['info'], BidInfo) if 'info' in section else None
             if plays and info_model is None:
                 raise ValueError(f"System {name}: a system BEN plays needs an info network")
-            systems[name.upper()] = System(name.upper(), cc, plays, bidder_model, info_model)
+            aliases = tuple(a.strip() for a in section.get('aliases', '').split(',') if a.strip())
+            systems[name.upper()] = System(name, cc, plays, bidder_model, info_model, aliases)
         path_provider.release()     # every network is loaded: the temporary copies can go
 
         # The names of what the server plays when a request does not say
@@ -117,15 +221,32 @@ class Systems:
         """The GET / body: the names a caller may send, and what is played without them."""
         return {
             "playsSystems": [s.name for s in self.systems.values() if s.plays],
-            "readsSystems": list(self.systems),
-            "cardings": list(self.systems) + list(CARDINGS),
+            "readsSystems": [s.name for s in self.systems.values()],
+            "cardings": [s.name for s in self.systems.values()] + list(CARDINGS),
             "defaults": self.defaults,
+            "aliases": {alias: self.systems[key].name for key, system in self.systems.items() for alias in system.aliases},
         }
+
+    def carding(self, name, models):
+        """GET /carding for one of the names capabilities() lists as cardings (default: ourCarding).
+        None for a name this server does not know. A system name keeps the server's own pip rules,
+        as for_request does."""
+        name = self.resolve(name or self.defaults.get("ourCarding", ""))
+        if name in CARDINGS:
+            return carding_description(name, *CARDINGS[name])
+        if name in self.systems:
+            return carding_description(self.systems[name].name, models.lead_from_pips_nt, models.lead_from_pips_suit)
+        return None
+
+    def convention_card(self, name):
+        """GET /cc: the path of the BBA card of a system BEN plays (default: ourSystem), or None."""
+        system = self.systems.get(self.resolve(name or self.defaults.get("ourSystem", "")))
+        return system.cc if system is not None and system.plays else None
 
     def for_request(self, models, args):
         """A copy of models with this request's systems and carding. Raises UnknownName,
         naming the parameter, for a name this server does not know."""
-        requested = {p: args.get(p, "").strip().upper() for p in PARAMETERS}
+        requested = {p: self.resolve(args.get(p, "")) for p in PARAMETERS}
         if not any(requested.values()):
             return copy.copy(models)
         request_models = copy.copy(models)

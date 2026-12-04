@@ -73,15 +73,18 @@ These parameters are used across multiple endpoints:
 | `matchtype` | Scoring type (the Seat Robot API name). `MP`, `matchpoint`, `matchpoints` or `pairs` is matchpoints, anything else IMPs. Absent: the server's start-up setting. It applies to this request only | `MP` or `IMP` |
 | `tournament`, `scoring` | Other names for `matchtype` (BEN's older one and Lia's), still accepted; `matchtype` wins when more than one is sent | `mp` or `imps` |
 | `ourSystem` | Bidding system for the side of `seat` (us and partner), from `playsSystems` in `GET /` | `SAYC` |
-| `theirSystem` | Bidding system the opponents play, from `readsSystems` in `GET /` | `BEN:LIA-21GF` |
+| `theirSystem` | Bidding system the opponents play, from `readsSystems` in `GET /` | `MortyAI` |
 | `ourCarding` | Our opening-lead carding, from `cardings` in `GET /` (see below) | `STANDARD-35` |
-| `theirCarding` | The opponents' carding. Accepted, but it changes nothing yet: BEN reads every lead with one rule table | `21GF-GIB` |
+| `theirCarding` | The opponents' carding. Accepted, but it changes nothing yet: BEN reads every lead with one rule table | `GIB-BBO` |
+| `playEngine` | BEN's own parameter: the card-play engine, from `playEngines` in `GET /`. `BEN` is BEN's own play, `BENCB` cardbot's | `BENCB` |
 | `board` | Board number, for the logs (`dealno` is the older name) | `7` |
 | `details` | Include extended information | `true` |
 
-The four system and carding parameters apply to one request only; without them the server plays
-what it was started with. They are accepted on `/bid`, `/lead`, `/play`, `/explain` and
-`/explain_auction`. A name the server does not know is answered with `400` and an `error` naming it.
+The four system and carding parameters and `playEngine` apply to one request only; without them the
+server plays what it was started with. They are accepted on `/bid`, `/lead`, `/play`, `/explain` and
+`/explain_auction`. Names are compared without regard to case, and the old names listed under
+`aliases` in `GET /` are still accepted. A name the server does not know is answered with `400` and
+an `error` naming it.
 
 | Carding | Opening-lead pips |
 |---------|-------------------|
@@ -109,16 +112,64 @@ Returns the systems and cardings a request may name, and what the server plays w
 
 ```json
 {
-  "name": "GIB as on BBO",
-  "playsSystems": ["21GF-GIB", "21GF", "SAYC"],
-  "readsSystems": ["21GF-GIB", "21GF", "SAYC", "BEN:LIA-21GF", "BEN:QPLUS-21GF", "BEN:WBRIDGE5-SAYC",
-                   "BEN:BLUECHIP-SAYC", "BEN:SHARK-SAYC", "BEN:ROBO-SAYC", "BEN:MBRIDGE"],
-  "cardings": ["21GF-GIB", "21GF", "SAYC", "BEN:LIA-21GF", "...", "STANDARD", "STANDARD-35"],
-  "defaults": {"ourSystem": "21GF-GIB", "theirSystem": "21GF-GIB", "ourCarding": "STANDARD-35", "theirCarding": "21GF-GIB"}
+  "name": "BEN 21GF",
+  "engine": "BEN", "version": "0.9.0.6",
+  "default_model": "BEN 0.9.0.6 BEN-21GF",
+  "cc": true, "carding": true,
+  "playsSystems": ["BEN-21GF", "GIB-BBO", "SAYC"],
+  "readsSystems": ["BEN-21GF", "GIB-BBO", "SAYC", "Brill", "GIB-21GF", "MortyAI", "Jethro", "Tenace",
+                   "BBA-21GF", "BBA-ZBridge", "BBA-Sayc", "LIA-21GF", "WBridge5-21GF", "BRL-Sayc",
+                   "Meadowlark", "QPlus-21GF", "Shark-Sayc", "MicroBridge", "Robo-Sayc", "Natural", "BlueChip-Sayc"],
+  "cardings": ["BEN-21GF", "GIB-BBO", "SAYC", "Brill", "...", "STANDARD", "STANDARD-35"],
+  "defaults": {"ourSystem": "BEN-21GF", "theirSystem": "BEN-21GF", "ourCarding": "STANDARD-35",
+               "theirCarding": "BEN-21GF", "playEngine": "BEN"},
+  "aliases": {"21GF": "BEN-21GF", "21GF-GIB": "GIB-BBO", "BRILL:OWN": "Brill", "BEN:LIA-21GF": "LIA-21GF",
+              "Pidgin": "Natural", "...": "..."},
+  "playEngines": {"BEN": "BEN's own card play: ...", "BENCB": "cardbot (bridge-bot BeliefNet worlds) plays the cards, ..."}
 }
 ```
 
-`BEN:` names are read with networks trained to imitate that robot; BEN cannot play them.
+A system is named after its BBA convention card (`BBA/CC/<name>.bbsa`), the names Brill's Match
+Control sends for each opponent. Robots BEN has no network for are read with the nearest one
+(`src/config/systems.conf` says which); BEN cannot play a system it only reads. `aliases` are the
+old names (`21GF-GIB`, `21GF`, `BEN:...`, `<ENGINE>:OWN`), each with the name it stands for; they
+are kept for one release.
+
+`playEngines` lists the card-play engines a request may choose with `playEngine`. `BENCB` is listed
+only when the server has loaded cardbot (`[cardbot]` in the configuration; `cardbot_default = False`
+loads it but plays `BEN` unless a request asks for `BENCB`). Both bid the same way.
+A server started with `--config config/BENCB.conf` plays `BENCB` by default: GIB-BBO bidding (GIB 2/1 as on BBO), and cardbot for the opening lead and every card, with PIMC off.
+
+`default_model` is the `model` that `/bid`, `/lead` and `/play` answers carry: the play engine, BEN's
+version and the system played, each the request's choice or else the default
+(`BENCB 0.9.0.6 GIB-BBO` for `playEngine=BENCB&ourSystem=21GF-GIB`). `cc` and `carding` say that the two requests below are served.
+
+### `/cc` - Convention Card
+
+`GET /cc?system=<name>` returns the BBA convention card (`.bbsa`, `text/plain`) of a system from
+`playsSystems`; without `system`, the default `ourSystem`'s. The file is the `cc` of that system in
+`src/config/systems.conf`. A system BEN does not play is a `404` with a JSON `error`.
+
+### `/carding` - Leads and Signals
+
+`GET /carding?carding=<name>` returns BEN's leads and signals as JSON, in the shape of the Seat Robot
+API's carding files, for a name from `cardings` (default: the default `ourCarding`). `STANDARD` and
+`STANDARD-35` describe their own pip rules; a system name describes the server's
+`lead_from_pips_nt`/`lead_from_pips_suit`. The description is generated from the rules in
+`carding.select_right_card`, so it follows a change to them. A field BEN has no rule for is `null`. An unknown
+name is a `404` with a JSON `error`.
+
+```json
+{
+  "carding": "STANDARD-35",
+  "leads": {
+    "suit":    {"fromAK": "ace", "touchingHonours": "top", "length": "thirdFifth", "fromDoubleton": "top", "...": "..."},
+    "notrump": {"fromAK": null, "touchingHonours": "top", "length": "fourthBestFromHonours", "...": "..."}
+  },
+  "signals": {"onPartnersLead": {"suit": "none", "notrump": "none"}, "...": "..."},
+  "reads": {"honourLeads": null, "lengthLeads": null, "attitude": false, "count": false}
+}
+```
 
 ### `/bid` - Get Bid Recommendation
 
@@ -419,6 +470,7 @@ Returns explanations for all bids in an auction.
 | `samples` | Sample hands generated for analysis |
 | `hcp` | HCP distribution estimates |
 | `shape` | Shape distribution estimates |
+| `model` | `/bid`, `/lead` and `/play`: the play engine, build and system that answered (see `default_model` in `GET /`) |
 
 ### Candidate Fields
 

@@ -76,6 +76,10 @@ class CardbotConfig:
     # The v2.0 BeliefNet was trained with the block zeroed 15% of the time; v1.0 BeliefNet and FastPolicy were not.
     mask_bidinfo: str = "off"
     belief_weight: float = 0.25
+    # Weight on how well each world fits the cards already played, scored by BEN's own card play
+    # models (the caller's play_check): play_weight * log(max(score, play_floor)). 0 turns it off.
+    play_weight: float = 0.5
+    play_floor: float = 1e-3
     suit_belief_temp: float = 2.0
     nt_belief_temp: float = 1.0
     policy_blend: float = 0.04
@@ -408,8 +412,12 @@ class CardbotEngine:
         sampler: Any,
         dds: Any,
         rng: np.random.Generator,
+        play_check: Any = None,
     ) -> SimpleNamespace:
         """Sample, weight and double-dummy solve cardbot's worlds for the seat to play.
+
+        play_check: optional callable(worlds) -> per-world score in [0, 1] for how well the cards
+        the hidden hands have already played fit each world (BEN's card play models).
 
         Returns a namespace with dd_solved ({BEN card52: [tricks for the side to play, per world]}),
         weights (per world, summing to 1), fast_probs (FastPolicy, per legal card), and the
@@ -635,6 +643,12 @@ class CardbotEngine:
                 bel_ll[wi] = acc
             ll_tot = ll_tot + self.cfg.belief_weight * bel_ll
 
+        # 4b. The cards already played. Neither the auction nor the BeliefNet rules out a world in
+        # which a defender ducked the king holding the ace; BEN's card play models do.
+        if play_check is not None and self.cfg.play_weight > 0.0 and n_plies > 0:
+            play_scores = np.asarray(play_check(worlds), dtype=np.float64)
+            ll_tot = ll_tot + self.cfg.play_weight * np.log(np.maximum(play_scores, self.cfg.play_floor))
+
         if len(worlds) > w_cnt:
             top_idx = np.argsort(ll_tot)[-w_cnt:][::-1]
             worlds = [worlds[int(i)] for i in top_idx]
@@ -842,9 +856,10 @@ class CardbotEngine:
         card_player: Any,
         current_trick52: list[int],
         tricks52: list[list[int]],
+        play_check: Any = None,
     ) -> SimpleNamespace:
         """Cardbot's solved worlds for BEN's CardPlayer to score as IMPs or matchpoints (see _evaluate)."""
-        return self._evaluate(**self._play_args(card_player, current_trick52, tricks52))
+        return self._evaluate(**self._play_args(card_player, current_trick52, tricks52), play_check=play_check)
 
     def _play_args(self, card_player: Any, current_trick52: list[int], tricks52: list[list[int]]) -> dict:
         ctx = getattr(card_player, "_cardbot_ctx", None)

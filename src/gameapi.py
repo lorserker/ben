@@ -96,7 +96,7 @@ logging.getLogger().setLevel(logging.CRITICAL)
 # Just disables the warnings
 import tensorflow as tf
 from nn.opponents import Opponents
-from systems import Systems, UnknownName
+from systems import Systems, UnknownName, carding_description, apply_play_engine, play_engines, default_engine, ENGINES
 import copy
 
 from flask_limiter import Limiter
@@ -114,7 +114,7 @@ from claim import Claimer
 dealer_enum = {'N': 0, 'E': 1, 'S': 2, 'W': 3}
 from colorama import Fore, Back, Style, init
 
-version = '0.9.0.5'
+version = '0.9.0.6'
 init()
 
 def handle_exception(e):
@@ -707,6 +707,7 @@ def request_models():
     """The shared models with this request's scoring, systems and carding applied
     to a copy, so one request cannot change what another one plays."""
     this_request = systems.for_request(models, request.args) if systems else copy.copy(models)
+    apply_play_engine(this_request, request.args.get("playEngine"))
     requested_mp = parse_matchtype(request.args)
     if requested_mp is not None:
         this_request.matchpoint = requested_mp
@@ -1121,9 +1122,75 @@ def home():
     # Seat Robot API: the names this server accepts in ourSystem/theirSystem/ourCarding/theirCarding
     result = {"name": models.name}
     result.update(build_info())
+    result["default_model"] = model_name()
     if systems:
         result.update(systems.capabilities())
+    # BEN's own: the card-play engines a request may choose with playEngine
+    result["playEngines"] = {name: ENGINES[name] for name in play_engines(models)}
+    result.setdefault("defaults", {})["playEngine"] = default_engine(models)
+    # GET /cc and GET /carding: what BEN plays, for the caller to compare with its own files
+    result["cc"] = True
+    result["carding"] = True
     return jsonify(result)
+
+
+def model_name(args=None):
+    """The Seat Robot API's `model`: which engine, build and system answered, e.g.
+    "BENCB 0.9.0.6 BEN-21GF". The engine is the request's playEngine, else the server's default;
+    the system the request's ourSystem, else the server's default (the configuration's name when
+    the server has no systems.conf)."""
+    args = args if args is not None else {}
+    engine = (args.get("playEngine") or "").strip().upper() or default_engine(models)
+    asked = (args.get("ourSystem") or "").strip()
+    if systems:
+        system = systems.display_name(asked) if asked else systems.defaults.get("ourSystem") or models.name
+    else:
+        system = asked.upper() or models.name
+    return f"{engine} {version} {system}"
+
+
+@app.after_request
+def add_model_to_answer(response):
+    # Every /bid, /lead and /play answer names the model (Seat Robot API, optional `model`)
+    if request.path in ("/bid", "/lead", "/play") and response.status_code == 200:
+        try:
+            body = json.loads(response.get_data(as_text=True))
+        except ValueError:
+            return response
+        if isinstance(body, dict) and "model" not in body and "error" not in body:
+            body["model"] = model_name(request.args)
+            response.set_data(json.dumps(body))
+    return response
+
+
+@app.route('/cc')
+def convention_card():
+    """Seat Robot API, GET /cc?system=<name>: the BBA card (.bbsa) of a system BEN plays."""
+    name = request.args.get("system")
+    if systems:
+        path = systems.convention_card(name)
+    else:
+        # No systems.conf: BEN plays only its configuration's card
+        path = os.path.join(config_path.replace(os.path.sep + "src", ""), models.bba_our_cc) if models.bba_our_cc and not name else None
+    if not path or not os.path.isfile(path):
+        plays = [s for s in systems.capabilities()["playsSystems"]] if systems else []
+        return jsonify(error=f"No convention card for system '{name}'" + (f". This server plays: {', '.join(plays)}" if plays else "")), 404
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return Response(f.read(), mimetype="text/plain")
+
+
+@app.route('/carding')
+def carding_card():
+    """Seat Robot API, GET /carding?carding=<name>: BEN's leads and signals as JSON."""
+    name = request.args.get("carding")
+    if systems:
+        body = systems.carding(name, models)
+    else:
+        body = carding_description(models.name, models.lead_from_pips_nt, models.lead_from_pips_suit) if not name else None
+    if body is None:
+        cardings = systems.capabilities()["cardings"] if systems else []
+        return jsonify(error=f"Unknown carding '{name}'" + (f". This server knows: {', '.join(cardings)}" if cardings else "")), 404
+    return jsonify(body)
 
 @app.errorhandler(UnknownName)
 def unknown_name_handler(e):
