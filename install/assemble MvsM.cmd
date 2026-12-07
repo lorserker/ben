@@ -15,17 +15,23 @@ robocopy ..\models\TF2Models "MvsM\models\TF2Models" BEN-*8744*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" BlueChip-*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" Brill-21GF-*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" binfo-WJ_* binfo-meckwell_* binfo-brl_*
-robocopy ..\models\TF2Models "MvsM\models\TF2Models" GIB-21GF-*8712*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" *-acol_*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" *-pidgin_*
-robocopy ..\models\TF2Models "MvsM\models\TF2Models" GIB-*8730*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" GIB-*8744*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" Lia-*8730*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" Lia-*8744*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" MicroBridge-*8744*
-robocopy ..\models\TF2Models "MvsM\models\TF2Models" QPlus-*8730*
-robocopy ..\models\TF2Models "MvsM\models\TF2Models" Shark-*8730*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" QPlus-*8744*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" Shark-*8744*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" Robo-*8730*
-robocopy ..\models\TF2Models "MvsM\models\TF2Models" WBridge5-*8730*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" Robo-*8744*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" WBridge5-*8744*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" BRL-Sayc-*8744*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" Meadowlark-*8744*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" Natural-*8744*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" WJ-*8744* Meckwell-*8744*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" Acol-*8744*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" Rays-Sayc-*8744* Rusty-*8744* Jethro-*8744* Tenace-*8744* BridgeBaron-*8744* Pidgin-*8744*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" righty*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" lefty*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" Lead*

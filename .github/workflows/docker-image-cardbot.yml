@@ -1,0 +1,80 @@
+name: Create and publish ben-cardbot Docker image
+
+# Builds the slim card-play image (Dockerfile.cardbot: cardbot_api.py, cardbot with BEN-21GF's networks
+# in ONNX, no TensorFlow, no /bid) and publishes it to ghcr.io/<owner>/ben-cardbot. Triggered on the
+# same v* tags as the other images.
+on:
+  push:
+    tags:
+      - 'v*'
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/ben-cardbot
+
+jobs:
+  build-and-push-image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Log in to the Container registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract metadata (tags, labels) for Docker
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=match,pattern=v(.*),group=1
+      # Build locally first and smoke-test the container before anything is pushed:
+      # Dockerfile.cardbot copies its modules and models by name, so a new import is
+      # otherwise only noticed when a server starts it.
+      - name: Build Docker image for smoke test
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.cardbot
+          load: true
+          tags: ben-cardbot:smoke
+      - name: Smoke test /lead, a whole board and the trick-12 /play check
+        run: |
+          docker run -d --name smoke -p 8085:8085 ben-cardbot:smoke
+          ok=
+          for i in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Running}}' smoke)" != true ]; then
+              echo "Container exited during startup"; break
+            fi
+            out=$(curl -sS --max-time 60 'http://localhost:8085/lead?user=smoketest&dealer=N&seat=E&vul=&ctx=1N--3N----&hand=KQT52.Q3.J84.T92&tournament=imp' || true)
+            case "$out" in *'"card"'*) echo "lead: $out"; ok=1; break;; esac
+            sleep 2
+          done
+          # Every card of one board, asked seat by seat, must be legal
+          if [ -n "$ok" ]; then
+            python3 .github/scripts/check_board_play.py http://localhost:8085 || ok=
+          fi
+          # A fully determined two-card ending (see the script's docstring); cardbot's
+          # answers carry no PIMC figures, so it is judged on the card
+          if [ -n "$ok" ]; then
+            python3 .github/scripts/check_trick12.py http://localhost:8085 || ok=
+          fi
+          if [ -z "$ok" ]; then
+            docker logs --tail 50 smoke
+            exit 1
+          fi
+          docker rm -f smoke
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.cardbot
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

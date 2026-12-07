@@ -18,7 +18,40 @@ logs/
 # Only BBA/CC/ is copied into the image; exclude the rest of BBA/ (large)
 BBA/*
 !BBA/CC
-# models/ - included for Docker build
+# models/ - included for Docker build, except the old models no config in src/config names
+# (kept in the repo for old configs and comparisons, not loaded by the images)
+# Bidding networks replaced by the EPBot 8744 ones
+models/TF2models/BEN-21GF-8730_2025-04-18-E30.keras
+models/TF2models/BEN-21GF-Info-8730_2025-04-18-E30.keras
+models/TF2models/BEN-21GF-8742_2026-10-22-E30.keras
+models/TF2models/BEN-21GF-8742-Info_2026-10-22-E30.keras
+models/TF2models/GIB-BBO-8730_2025-04-19-E30.keras
+models/TF2models/GIB-BBOInfo-8730_2025-04-19-E30.keras
+models/TF2models/GIB-BBO-8742_2026-10-23-E30.keras
+models/TF2models/GIB-BBO-8742-Info_2026-10-23-E30.keras
+models/TF2models/bidding-moscito_2026-09-13-E59.keras
+models/TF2models/binfo-moscito_2026-09-13-E30.keras
+# Lead models replaced by LeadV3
+models/TF2models/Lead-NT_2024-11-04-E200.keras
+models/TF2models/Lead-NT_2024-11-04-E200-v2.keras
+models/TF2models/Lead-Suit_2024-11-04-E200.keras
+models/TF2models/Lead-Suit_2024-11-04-E200-v2.keras
+# Play models replaced by the hybrid ones
+models/TF2models/lefty_nt_2024-07-08-E20.keras
+models/TF2models/lefty_suit_2024-07-08-E20.keras
+models/TF2models/dummy_nt_2024-07-08-E20.keras
+models/TF2models/dummy_suit_2024-07-08-E20.keras
+models/TF2models/righty_nt_2024-07-16-E20.keras
+models/TF2models/righty_suit_2024-07-16-E20.keras
+models/TF2models/decl_nt_2024-07-08-E20.keras
+models/TF2models/decl_suit_2024-07-08-E20.keras
+models/TF2models/Jack_righty_nt_2024-07-16-E07.keras
+models/TF2models/Jack_righty_suit_2024-07-16-E07.keras
+# cardbot v1 (the configs use cardbot_v2_*)
+models/onnx/cardbot_fast_nt.onnx
+models/onnx/cardbot_fast_suit.onnx
+models/onnx/cardbot_belief_nt.onnx
+models/onnx/cardbot_belief_suit.onnx
 src/Eastdb.*
 src/Westdb.*
 src/Northdb.*

@@ -221,15 +221,31 @@ fi
 # 6. Train the bidding and the bidding-info network side by side on the GPU
 if run_step train; then
     log "Training $NAME and $NAME-Info (logs: $RUN/train_bidding.log, $RUN/train_info.log)"
+    INFO_EPOCHS=30
+    STARTED="$RUN/.train_started"; touch "$STARTED"   # models saved after this are this run's
     (cd "$BEN/scripts/training/bidding" && "$PY" bidding_nn_keras.py "$NAME" "$NAME" \
         lstm_size=256 decay_steps=3000 epochs="$EPOCHS" > "$RUN/train_bidding.log" 2>&1) &
     BIDDING_PID=$!
     (cd "$BEN/scripts/training/bidding_info" && "$PY" binfo_nn_keras.py "../bidding/$NAME" "$NAME-Info" \
-        > "$RUN/train_info.log" 2>&1) &
+        epochs="$INFO_EPOCHS" > "$RUN/train_info.log" 2>&1) &
     INFO_PID=$!
+    # The trainers can crash while shutting down (non-zero exit) after saving their last epoch,
+    # so a non-zero exit only counts as a failure when that epoch's model was not written
+    saved() {   # model directory, model name, epoch
+        [ -n "$(find "$1" -maxdepth 1 -name "$2_*-E$(printf %02d "$3").keras" -newer "$STARTED")" ]
+    }
+    trained() { # pid, model directory, model name, epoch, log
+        wait "$1" && return 0
+        if saved "$2" "$3" "$4"; then
+            echo "$3: the trainer exited with an error after saving epoch $4; the model is used (see $5)"
+            return 0
+        fi
+        echo "$3 failed, see $5"
+        return 1
+    }
     FAILED=0
-    wait $BIDDING_PID || { echo "Bidding network failed, see $RUN/train_bidding.log"; FAILED=1; }
-    wait $INFO_PID || { echo "Bidding-info network failed, see $RUN/train_info.log"; FAILED=1; }
+    trained $BIDDING_PID "$BEN/scripts/training/bidding/model" "$NAME" "$EPOCHS" "$RUN/train_bidding.log" || FAILED=1
+    trained $INFO_PID "$BEN/scripts/training/bidding_info/model" "$NAME-Info" "$INFO_EPOCHS" "$RUN/train_info.log" || FAILED=1
     [ "$FAILED" = 0 ] || exit 1
 fi
 
@@ -237,7 +253,16 @@ fi
 if run_step eval; then
     MODEL=$(ls -t "$BEN/scripts/training/bidding/model/${NAME}_"*.keras | head -1)
     INFO=$(ls -t "$BEN/scripts/training/bidding_info/model/${NAME}-Info_"*.keras | head -1)
-    CURRENT=$(sed -n 's/^bidder *= *//p' "$BEN/src/config/$CC.conf" 2>/dev/null | tr -d '\r' | head -1)
+    # The network BEN uses for the card now: an opponent card's conf names it as "opponent",
+    # a card BEN plays names it as "bidder". Without either, only the new model is evaluated.
+    conf_value() { [ -f "$BEN/$1" ] && sed -n "s/^$2 *= *//p" "$BEN/$1" | tr -d '\r' | head -1 || true; }
+    CURRENT=$(conf_value "src/config/opponent/$CC.conf" opponent)
+    [ -n "$CURRENT" ] || CURRENT=$(conf_value "src/config/$CC.conf" bidder)
+    if [ -n "$CURRENT" ] && [ ! -f "$BEN/$CURRENT" ]; then
+        echo "The current model $CURRENT is not on disk: only the new model is evaluated"
+        CURRENT=""
+    fi
+    [ -n "$CURRENT" ] || log "No current model for $CC found in src/config: only the new model is evaluated"
     : > "$RUN/eval.txt"
     for set in sample test; do
         [ -f "$RUN/$set.pbn" ] || continue

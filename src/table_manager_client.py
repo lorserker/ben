@@ -77,7 +77,7 @@ import gc
 import faulthandler
 faulthandler.enable()
 
-version = '0.9.0.6'
+version = '0.9.0.7'
 init()
 
 SEATS = ['North', 'East', 'South', 'West']
@@ -1105,10 +1105,10 @@ async def main():
         # Override with information from opponent file
         print("Opponent:", opponentfile)
         configuration.read(opponentfile)
-        opponents = Opponents.from_conf(configuration, config_path.replace(os.path.sep + "src",""))
+        opponents = Opponents.from_conf(configuration, util.ben_home(config_path))
         sys.stderr.write(f"Expecting opponent: {opponents.name}\n")
 
-    models = Models.from_conf(configuration, config_path.replace(os.path.sep + "src",""))
+    models = Models.from_conf(configuration, util.ben_home(config_path))
 
     if models.use_bba:
         print("Using BBA for bidding")

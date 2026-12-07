@@ -1,0 +1,39 @@
+# Slim card-play image for BEN: cardbot (bridge-bot, Apache-2.0) for the opening lead and every card.
+# Runs only cardbot_api.py on port 8085: GET /lead, GET /play and GET / of the Seat Robot API,
+# answered as gameapi.py answers them, but with no /bid. No TensorFlow: cardbot's networks and
+# BEN-21GF's bidder and bidding-info networks run in ONNX. Cardbot picks each card on raw score
+# blended with its FastPolicy, not on IMPs or matchpoints as BENCB in Dockerfile.play does.
+# Same base as the other images: the dds3 extension in bin/dds3-linux is built for noble's Python 3.12.
+FROM docker.io/ubuntu:noble
+
+# --no-install-recommends: python3-pip otherwise brings a compiler and headers (~350 MB)
+RUN apt-get update && \
+    apt-get -y install --no-install-recommends python3.12 python-is-python3 python3-pip && \
+    update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 1 && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+# noble enforces PEP 668 (externally-managed) - the container is the isolated env
+RUN pip install --break-system-packages --no-cache-dir "numpy>=2.0.0,<2.1.0" onnxruntime flask waitress colorama
+
+# Python source: cardbot_api.py and the TensorFlow-free modules it pulls in
+COPY src/cardbot_api.py src/api_parse.py src/binary.py src/deck52.py src/scoring.py src/objects.py /app/
+ADD src/bidding /app/bidding/
+ADD src/cardbot /app/cardbot/
+ADD src/ddsolver /app/ddsolver/
+COPY src/nn/__init__.py src/nn/timing.py src/nn/onnx_config.py src/nn/bidder_onnx.py src/nn/bid_info_onnx.py /app/nn/
+COPY src/config/cardbot_api.conf /app/config/
+
+# Networks: cardbot v2 and BEN-21GF's bidder and bidding info, all ONNX
+COPY models/onnx/cardbot_v2_fast_suit.onnx models/onnx/cardbot_v2_fast_nt.onnx \
+     models/onnx/cardbot_v2_belief_suit.onnx models/onnx/cardbot_v2_belief_nt.onnx \
+     models/onnx/BEN-21GF-8744_2026-11-11-E30.onnx models/onnx/BEN-21GF-8744-Info_2026-11-11-E30.onnx \
+     /app/models/onnx/
+
+# DD solvers: bridge-solver where it is built, dds3 (built for Python 3.12) as the fallback
+COPY bin/dds3-linux /app/bin/dds3-linux/
+COPY bin/bsolver/linux-x64 /app/bin/bsolver/linux-x64/
+COPY bin/bsolver/linux-arm64 /app/bin/bsolver/linux-arm64/
+
+EXPOSE 8085
+CMD ["python3", "cardbot_api.py", "--host", "0.0.0.0", "--port", "8085"]

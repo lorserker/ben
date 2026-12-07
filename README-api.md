@@ -113,12 +113,12 @@ Returns the systems and cardings a request may name, and what the server plays w
 ```json
 {
   "name": "BEN 21GF",
-  "engine": "BEN", "version": "0.9.0.6",
-  "default_model": "BEN 0.9.0.6 BEN-21GF",
+  "engine": "BEN", "version": "0.9.0.7",
+  "default_model": "BEN 0.9.0.7 BEN-21GF",
   "cc": true, "carding": true,
   "playsSystems": ["BEN-21GF", "GIB-BBO", "SAYC"],
   "readsSystems": ["BEN-21GF", "GIB-BBO", "SAYC", "Brill", "GIB-21GF", "MortyAI", "Jethro", "Tenace",
-                   "BBA-21GF", "BBA-ZBridge", "BBA-Sayc", "LIA-21GF", "WBridge5-21GF", "BRL-Sayc",
+                   "BBA-21GF", "BBA-ZBridge", "BBA-Sayc", "LIA-21GF", "WBridge5-Sayc", "BRL-Sayc",
                    "Meadowlark", "QPlus-21GF", "Shark-Sayc", "MicroBridge", "Robo-Sayc", "Natural", "BlueChip-Sayc"],
   "cardings": ["BEN-21GF", "GIB-BBO", "SAYC", "Brill", "...", "STANDARD", "STANDARD-35"],
   "defaults": {"ourSystem": "BEN-21GF", "theirSystem": "BEN-21GF", "ourCarding": "STANDARD-35",
@@ -137,12 +137,23 @@ are kept for one release.
 
 `playEngines` lists the card-play engines a request may choose with `playEngine`. `BENCB` is listed
 only when the server has loaded cardbot (`[cardbot]` in the configuration; `cardbot_default = False`
-loads it but plays `BEN` unless a request asks for `BENCB`). Both bid the same way.
+loads it but plays `BEN` unless a request asks for `BENCB`). Both bid the same way when given the same `ourSystem`; a request without one
+gets the configuration's default (BEN-21GF for `default_api.conf`, GIB-BBO for `BENCB.conf`).
 A server started with `--config config/BENCB.conf` plays `BENCB` by default: GIB-BBO bidding (GIB 2/1 as on BBO), and cardbot for the opening lead and every card, with PIMC off.
 
 `default_model` is the `model` that `/bid`, `/lead` and `/play` answers carry: the play engine, BEN's
 version and the system played, each the request's choice or else the default
-(`BENCB 0.9.0.6 GIB-BBO` for `playEngine=BENCB&ourSystem=21GF-GIB`). `cc` and `carding` say that the two requests below are served.
+(`BENCB 0.9.0.7 GIB-BBO` for `playEngine=BENCB&ourSystem=21GF-GIB`). `cc`, `carding` and `samples` say that the requests below are served.
+
+**The session (`preferred`).** A caller may name the session it is about to play:
+`/?eventType=daily|match&event=...&partner=...&opponents=...`. The answer is then the same, plus
+`preferred`: the systems and cardings BEN would like for it (Seat Robot API section 4). By default
+these are the server's own `ourSystem` and `ourCarding`, and for `theirSystem` and `theirCarding` the
+system in `systems.conf` that the opponents' name names: the system itself (`MortyAI`) or the one
+system starting with `<name>-` (`BEN` -> `BEN-21GF`). `config/preferred.conf` changes that: an
+`[opponents]` section (opponent name = system) for robots whose card does not follow from their name,
+and `[daily]` / `[match]` sections with names per parameter, which win. A name BEN does not list is
+left out. A plain `/` has no `preferred`.
 
 ### `/cc` - Convention Card
 
@@ -325,6 +336,30 @@ in both hand and dummy, or played twice, is answered with a 400 error.
 - `1` = Dummy
 - `2` = RHO (Right Hand Opponent)
 - `3` = Declarer
+
+---
+
+### `/samples` - The Worlds the Sampler Deals
+
+**URL**: `GET /samples`
+
+The parameters of `/bid`, `/lead` or `/play` for the same seat, plus `count` (1 to 500). The
+position follows from them: an open auction is a bid, a finished one with no card played the opening
+lead, otherwise play (`dummy` required, asked on the seat's turn, as declarer when playing from dummy).
+Answers up to `count` deals from BEN's sampler: its auction sampler for a bid or the lead, its play
+sampler (as `/play` would roll out) for play. Nothing is played.
+
+```json
+{
+  "position": "bid", "seat": "N", "requested": 20, "count": 20,
+  "samples": [ { "deal": "N:AKQ5.KJ4.A73.K82 T98x.Q7x.Jxx.QJx ...", "weight": 0.97 } ],
+  "model": "BEN 0.9.0.7 BEN-21GF"
+}
+```
+
+Each `deal` is a PBN deal string with every hand's original 13 cards. Cards BEN does not tell apart
+(7 and lower) are `x`, except the seat's own and dummy's cards and the cards already played. `weight`
+is the auction's fit for the deal (BEN's bidding score).
 
 ---
 

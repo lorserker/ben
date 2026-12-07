@@ -114,7 +114,7 @@ from claim import Claimer
 dealer_enum = {'N': 0, 'E': 1, 'S': 2, 'W': 3}
 from colorama import Fore, Back, Style, init
 
-version = '0.9.0.6'
+version = '0.9.0.7'
 init()
 
 def handle_exception(e):
@@ -134,7 +134,9 @@ def get_execution_path():
     # Get the directory where the program is started from either PyInstaller executable or the script
     return os.getcwd()
 
-def play_api(dealer_i, vuln_ns, vuln_ew, hands, models, sampler, contract, strain_i, decl_i, auction, play, cardplayer_i, claim, features, verbose):
+def play_api(dealer_i, vuln_ns, vuln_ew, hands, models, sampler, contract, strain_i, decl_i, auction, play, cardplayer_i, claim, features, verbose, samples_only=False):
+    """samples_only (GET /samples): stop where the card would be chosen and return
+    ("samples", worlds, None) instead -- worlds a list of (hands N E S W as 4 strings, weight)."""
     
     level = int(contract[0])
     is_decl_vuln = [vuln_ns, vuln_ew, vuln_ns, vuln_ew][decl_i]
@@ -151,7 +153,9 @@ def play_api(dealer_i, vuln_ns, vuln_ew, hands, models, sampler, contract, strai
     ace_use_defending = getattr(models, 'ace_use_defending', False)
 
     # We should only instantiate the play engine for the position we are playing
-    if ace_use_declaring and cardplayer_i == 3 and ACEDLL is not None:
+    if samples_only:
+        pass
+    elif ace_use_declaring and cardplayer_i == 3 and ACEDLL is not None:
         declarer = ACEDLL(models, dummy_hand_str, decl_hand_str, contract, is_decl_vuln, sampler, verbose)
         pimc[1] = declarer
         pimc[3] = declarer
@@ -168,7 +172,9 @@ def play_api(dealer_i, vuln_ns, vuln_ew, hands, models, sampler, contract, strai
         pimc[1] = None
         pimc[3] = None
 
-    if ace_use_defending and (cardplayer_i == 0) and ACEDefDLL is not None:
+    if samples_only:
+        pass
+    elif ace_use_defending and (cardplayer_i == 0) and ACEDefDLL is not None:
         pimc[0] = ACEDefDLL(models, dummy_hand_str, lefty_hand_str, contract, is_decl_vuln, 0, sampler, verbose)
         if verbose:
             print("ACE", dummy_hand_str, lefty_hand_str, righty_hand_str, contract)
@@ -180,7 +186,9 @@ def play_api(dealer_i, vuln_ns, vuln_ew, hands, models, sampler, contract, strai
     else:
         pimc[0] = None
 
-    if ace_use_defending and (cardplayer_i == 2) and ACEDefDLL is not None:
+    if samples_only:
+        pass
+    elif ace_use_defending and (cardplayer_i == 2) and ACEDefDLL is not None:
         pimc[2] = ACEDefDLL(models, dummy_hand_str, righty_hand_str, contract, is_decl_vuln, 2, sampler, verbose)
         if verbose:
             print("ACE", dummy_hand_str, lefty_hand_str, righty_hand_str, contract)
@@ -278,7 +286,7 @@ def play_api(dealer_i, vuln_ns, vuln_ew, hands, models, sampler, contract, strai
                 if verbose:
                     print("play_status", play_status)
 
-                if play_status == "Forced" and models.autoplaysingleton:
+                if play_status == "Forced" and models.autoplaysingleton and not samples_only:
                     card = get_singleton(card_players[player_i].hand52,current_trick52)
                     card_resp = CardResp(
                         card=Card.from_code(card),
@@ -296,7 +304,7 @@ def play_api(dealer_i, vuln_ns, vuln_ew, hands, models, sampler, contract, strai
                 # the play lowest if defending and highest if declaring
                 # and a possible trick
                 # Perhaps we should make it random
-                if play_status == "Follow":
+                if play_status == "Follow" and not samples_only:
                     high, low = get_possible_cards(card_players[player_i].hand52,current_trick52)
                     if high != -1:
                         if player_i == 3: 
@@ -318,6 +326,8 @@ def play_api(dealer_i, vuln_ns, vuln_ew, hands, models, sampler, contract, strai
                 # No obvious play, so we roll out
                 rollout_states, bidding_scores, c_hcp, c_shp, quality, probability_of_occurence, lead_scores, play_scores, logical_play_scores, discard_scores, worlds = sampler.init_rollout_states(trick_i, player_i, card_players, played_cards, player_cards_played, shown_out_suits, discards, features["aceking"], current_trick, opening_lead52, auction, card_players[player_i].hand_str, card_players[player_i].public_hand_str, [vuln_ns, vuln_ew], models, card_players[player_i].get_random_generator())
                 assert rollout_states[0].shape[0] > 0, "No samples for DDSolver"
+                if samples_only:
+                    return "samples", rollout_worlds(rollout_states, bidding_scores, player_cards_played52, decl_i), None
                 
                 card_players[player_i].check_pimc_constraints(trick_i, rollout_states, quality)
 
@@ -458,86 +468,7 @@ def query_flag(name):
     return value is not None and value.strip().lower() in ['true', '1', 't', 'y', 'yes']
 
 
-def create_auction(bids, dealer_i):
-    # Convert various bid notations to standard format:
-    # '--' or 'P' -> 'PASS', 'DB' or 'X' -> 'X', 'RD' or 'XX' -> 'XX'
-    def normalize_bid(bid):
-        b = bid.upper()
-        if b == 'P' or b == '--':
-            return 'PASS'
-        if b == 'DB':
-            return 'X'
-        if b == 'RD':
-            return 'XX'
-        return b
-    auction = [normalize_bid(bid) for bid in bids]
-    auction = ['PAD_START'] * dealer_i + auction
-    return auction
-
-def parse_ctx_to_bids(ctx):
-    """
-    Parse the ctx (auction context) parameter into a list of bids.
-
-    Accepts multiple formats:
-    - New dash-separated: "P-1S-P-3N-P-4S-P-P-P" (single dashes between bids)
-    - Old 2-char format: "P 1SP 3NP 4SP P P " or "--1N--3N------" (where -- = Pass)
-
-    Returns a list of bid strings.
-    """
-    if not ctx:
-        return []
-
-    # Detect format: if contains '--' (double dash = Pass in old format), use 2-char chunking
-    # New format uses single dashes to separate bids like "P-1N-P-3N"
-    # Old format uses '--' for Pass: "--1N--3N--" means "Pass, 1N, Pass, 3N, Pass"
-
-    if '--' in ctx:
-        # Old format with '--' for Pass - use 2-char chunking
-        ctx_clean = ctx.replace(' ', '')
-        bids = [ctx_clean[i:i+2] for i in range(0, len(ctx_clean), 2)]
-    elif '-' in ctx:
-        # New dash-separated format: "P-1N-P-3N-P-P-P"
-        bids = [b.strip() for b in ctx.split('-') if b.strip()]
-    elif ' ' in ctx and len(ctx.split()) > 1:
-        # Could be space-separated individual bids or the old format
-        parts = ctx.split()
-        # If parts look like individual bids (1-2 chars each), treat as space-separated
-        if all(len(p) <= 2 for p in parts):
-            bids = parts
-        else:
-            # Fall back to 2-char chunking
-            ctx_clean = ctx.replace(' ', '')
-            bids = [ctx_clean[i:i+2] for i in range(0, len(ctx_clean), 2)]
-    else:
-        # Concatenated format - split into 2-character chunks
-        bids = [ctx[i:i+2] for i in range(0, len(ctx), 2)]
-
-    return bids
-
-def parse_vuln(v):
-    """
-    Parse vulnerability from absolute format to [vuln_ns, vuln_ew].
-
-    Accepted formats:
-    - None, - (empty): No one vulnerable
-    - NS, N-S: North-South vulnerable
-    - EW, E-W: East-West vulnerable
-    - All, Both: Both sides vulnerable
-
-    Returns: [vuln_ns, vuln_ew] where each is True/False
-    """
-    if v is None:
-        v = ''
-    v_upper = v.upper().strip()
-    if v_upper not in ('', 'NONE', '-', 'NS', 'N-S', 'EW', 'E-W', 'BOTH', 'ALL'):
-        # A value we do not know must not be played as "nobody vulnerable"
-        raise ValueError(f"Unknown vul '{v}'. Use None, NS, EW or All")
-    vuln_ns = v_upper in ['NS', 'N-S', 'BOTH', 'ALL']
-    vuln_ew = v_upper in ['EW', 'E-W', 'BOTH', 'ALL']
-    return [vuln_ns, vuln_ew]
-
-class BadRequest(Exception):
-    """A request the caller got wrong: answered 400 with this text as `error`."""
+from api_parse import BadRequest, create_auction, parse_ctx_to_bids, parse_vuln, hand_problem, deal_problem
 
 
 def require_args(*names):
@@ -667,11 +598,11 @@ if opponentfile != "":
     # Override with information from opponent file
     print("Opponent:", opponentfile)
     configuration.read(opponentfile)
-    opponents = Opponents.from_conf(configuration, config_path.replace(os.path.sep + "src",""))
+    opponents = Opponents.from_conf(configuration, util.ben_home(config_path))
     sys.stderr.write(f"Expecting opponent: {opponents.name}\n")
 
 # Loaded once, after the opponent file has been merged into the configuration
-models = Models.from_conf(configuration, config_path.replace(os.path.sep + "src",""), verbose)
+models = Models.from_conf(configuration, util.ben_home(config_path), verbose)
 
 # Enable model timing for performance analysis
 ModelTimer.enabled = True
@@ -697,11 +628,22 @@ else:
 # The systems a request may ask for (ourSystem/theirSystem/ourCarding/theirCarding)
 systems_file = os.path.join(config_path, "config", "systems.conf")
 if os.path.isfile(systems_file):
-    systems = Systems.load(systems_file, configuration, models, config_path.replace(os.path.sep + "src",""), verbose)
+    systems = Systems.load(systems_file, configuration, models, util.ben_home(config_path), verbose)
     print("Systems: ", ", ".join(systems.capabilities()["readsSystems"]))
 else:
     systems = None
     print(f"No {systems_file}, so requests cannot choose a system")
+
+# What GET / answers as `preferred` when the caller names the session (Seat Robot API section 4):
+# optional, beside systems.conf. Without it: our defaults, and the opponents read with the system
+# their name names (Systems.preferred).
+preferred_conf = None
+preferred_file = os.path.join(config_path, "config", "preferred.conf")
+if systems and os.path.isfile(preferred_file):
+    from configparser import ConfigParser
+    preferred_conf = ConfigParser()
+    preferred_conf.read(preferred_file)
+    print("Preferred:", ", ".join(preferred_conf.sections()))
 
 def request_models():
     """The shared models with this request's scoring, systems and carding applied
@@ -890,48 +832,6 @@ class PrefixedTimedRotatingFileHandler(TimedRotatingFileHandler):
 def get_random_generator(hand):
     hash_integer  = calculate_seed(hand)         
     return np.random.default_rng(hash_integer)
-
-def hand_problem(hand):
-    # Why the text is not a hand of 13 cards, or None. Checked before the hand reaches the
-    # bidder or the sampler: with EPBot switched off nothing else looks at it, a 12-card hand
-    # was bid as if it were whole, and on /lead the sampler never finished dealing the other
-    # three hands, which stopped the whole server.
-    suits = hand.split('.')
-    if len(suits) != 4:
-        return f"{hand} should have 4 suits delimited by ."
-    count = 0
-    for suit, holding in zip("SHDC", suits):
-        for rank in holding:
-            if rank not in "AKQJT98765432":
-                return f"{suit}{rank} is not a card"
-            if holding.count(rank) > 1:
-                return f"{suit}{rank} is there twice"
-        count += len(holding)
-    if count != 13:
-        return f"{hand} has {count} cards, not 13"
-    return None
-
-def deal_problem(hand_str, dummy_str, cards):
-    # Why the hand, dummy and played cards cannot be one deal, or None. Checked before
-    # anything reaches DDS, which rejects a duplicated card with an error the caller
-    # would only see as a failed solve.
-    holder = {}
-    for who, hand in (("hand", hand_str), ("dummy", dummy_str)):
-        suits = hand.split('.')
-        if len(suits) != 4:
-            return f"{who} {hand} should have 4 suits"
-        for suit, holding in zip("SHDC", suits):
-            for rank in holding.upper():
-                card = suit + rank
-                if card in holder:
-                    where = f"twice in {who}" if holder[card] == who else f"in both {holder[card]} and {who}"
-                    return f"{card} is {where}"
-                holder[card] = who
-    upper = [card.upper() for card in cards]
-    for card in set(upper):
-        if upper.count(card) > 1:
-            return f"{card} is played twice"
-    return None
 
 def replace_x(input_str, rng, dummy, cards, n_cards):
     # The highest spot card the 'x' stands for: 7 with 32 cards (A-8 shown), 9 with 24 (A-T)
@@ -1131,12 +1031,25 @@ def home():
     # GET /cc and GET /carding: what BEN plays, for the caller to compare with its own files
     result["cc"] = True
     result["carding"] = True
+    # The session a caller asks about (GET /?eventType=daily|match&event=..&partner=..&opponents=..):
+    # the cards we would like for it. Not on a plain GET /.
+    event_type = (request.args.get("eventType") or "").strip()
+    if event_type and systems:
+        result["preferred"] = systems.preferred(event_type, request.args.get("opponents"), preferred_conf)
+    # GET /samples: the worlds the sampler deals for a seat
+    result["samples"] = True
+    # Seat Robot API parts BEN does not implement, stated rather than left out (a flag left out is read as
+    # false but flagged): who sits where, explanations without the alert marker, dummy progress, match start/end
+    result["players"] = False
+    result["manualAlerts"] = False
+    result["dummyProgress"] = False
+    result["match"] = False
     return jsonify(result)
 
 
 def model_name(args=None):
     """The Seat Robot API's `model`: which engine, build and system answered, e.g.
-    "BENCB 0.9.0.6 BEN-21GF". The engine is the request's playEngine, else the server's default;
+    "BENCB 0.9.0.7 BEN-21GF". The engine is the request's playEngine, else the server's default;
     the system the request's ourSystem, else the server's default (the configuration's name when
     the server has no systems.conf)."""
     args = args if args is not None else {}
@@ -1171,7 +1084,7 @@ def convention_card():
         path = systems.convention_card(name)
     else:
         # No systems.conf: BEN plays only its configuration's card
-        path = os.path.join(config_path.replace(os.path.sep + "src", ""), models.bba_our_cc) if models.bba_our_cc and not name else None
+        path = os.path.join(util.ben_home(config_path), models.bba_our_cc) if models.bba_our_cc and not name else None
     if not path or not os.path.isfile(path):
         plays = [s for s in systems.capabilities()["playsSystems"]] if systems else []
         return jsonify(error=f"No convention card for system '{name}'" + (f". This server plays: {', '.join(plays)}" if plays else "")), 404
@@ -1538,6 +1451,130 @@ def play():
         handle_exception(e)
         error_message = "An error occurred: {}".format(str(e))
         return jsonify({"error": error_message}), 400  # HTTP status code 500 for internal server error
+
+def rollout_worlds(rollout_states, weights, player_cards_played52, decl_i):
+    """The sampled worlds of init_rollout_states as original hands N E S W: each seat's cards at the
+    start of this trick (32-card form, x = a card 7 or lower) plus the cards it played before it.
+    rollout_states are by declarer-relative player (0 lefty, 1 dummy, 2 righty, 3 declarer)."""
+    order = "AKQJT98765432"
+    worlds = []
+    for k in range(rollout_states[0].shape[0]):
+        hands = [None] * 4
+        for p in range(4):
+            held = util.hand_to_str(rollout_states[p][k, 0, :32].astype(int)).split(".")
+            for card52 in player_cards_played52[p]:
+                symbol = deck52.decode_card(card52)            # e.g. "SA"
+                held["SHDC".index(symbol[0])] += symbol[1]
+            suits = ["".join(sorted(suit, key=lambda c: order.index(c) if c in order else len(order))) for suit in held]
+            hands[(decl_i + p + 1) % 4] = ".".join(suits)
+        worlds.append((hands, float(weights[k])))
+    return worlds
+
+
+MAX_SAMPLES_PER_REQUEST = 500
+
+
+@app.route('/samples')
+@limiter.limit("10000/hour;100/minute", exempt_when=is_internal_request)
+def samples():
+    """The worlds BEN's sampler deals for one seat (Seat Robot API GET /samples): the parameters of
+    /bid, /lead or /play and `count`. An open auction is a bid, a finished one with no card played
+    the opening lead, else play. Small cards BEN does not tell apart are x."""
+    try:
+        models = request_models()
+        require_args("hand", "seat", "dealer", "count")
+        try:
+            count = int(request.args.get("count"))
+        except ValueError:
+            raise BadRequest(f"'count' must be a whole number from 1 to {MAX_SAMPLES_PER_REQUEST}")
+        if count < 1 or count > MAX_SAMPLES_PER_REQUEST:
+            raise BadRequest(f"'count' must be a whole number from 1 to {MAX_SAMPLES_PER_REQUEST} (got {count})")
+        hand_str = request.args.get("hand").replace('_', '.').upper()
+        problem = hand_problem(hand_str)
+        if problem:
+            raise BadRequest(f"Not a hand: {problem}")
+        seat = request.args.get("seat")
+        dealer = request.args.get("dealer")
+        if seat not in dealer_enum or dealer not in dealer_enum:
+            raise BadRequest("'seat' and 'dealer' must be N, E, S or W")
+        position_i = dealer_enum[seat]
+        dealer_i = dealer_enum[dealer]
+        vuln = parse_vuln(request.args.get("vul"))
+        auction = create_auction(parse_ctx_to_bids(request.args.get("ctx")), dealer_i)
+        played = request.args.get("played") or ""
+        cards = [played[i:i+2] for i in range(0, len(played), 2)]
+        # The sampler's counts on a copy: the shared sampler serves every other request
+        this_sampler = copy.copy(sampler)
+
+        if not bidding.auction_over(auction) or not cards:
+            if cards:
+                raise BadRequest("Cards are played but the auction in 'ctx' is not finished")
+            position = "bid" if not bidding.auction_over(auction) else "lead"
+            if position == "lead" and bidding.get_contract(auction) is None:
+                raise BadRequest("The auction is passed out: there is nothing left to sample for")
+            this_sampler._sample_hands_auction = count     # sample_hands_auction is a read-only property
+            this_sampler.sample_boards_for_auction = max(sampler.sample_boards_for_auction, count)
+            bot = BotBid(vuln, hand_str, models, this_sampler, position_i, dealer_i, dds, False, verbose)
+            with model_lock_bid:
+                hands_np, scores, _, _, _ = bot.sample_hands_for_auction(auction, position_i)
+            worlds = []
+            for k in range(hands_np.shape[0]):
+                hands = [util.hand_to_str(hands_np[k, s, :], models.n_cards_bidding) for s in range(4)]
+                hands[position_i] = hand_str        # our own cards as they are, not in 32-card form
+                worlds.append((hands, float(scores[k])))
+        else:
+            position = "play"
+            require_args("dummy")
+            dummy_str = request.args.get("dummy").replace('_', '.').upper()
+            problem = hand_problem(dummy_str) or deal_problem(hand_str, dummy_str, cards)
+            if problem:
+                raise BadRequest(f"Not a possible deal: {problem}")
+            contract = bidding.get_contract(auction)
+            if contract is None:
+                raise BadRequest("No contract found - auction context (ctx) is required")
+            decl_i = bidding.get_decl_i(contract)
+            strain_i = bidding.get_strain_i(contract)
+            hands = ['...', '...', '...', '...']
+            hands[position_i] = hand_str
+            if (decl_i + 2) % 4 == position_i:
+                hands[decl_i] = dummy_str
+            else:
+                hands[(decl_i + 2) % 4] = dummy_str
+            cardplayer = {0: 3, 2: 1, 1: 0, 3: 2}[(position_i - decl_i) % 4]
+            if cardplayer == 1:
+                raise BadRequest("Asked as dummy: send declarer's seat and hand, with dummy's cards in dummy")
+            features = {"aceking": {}}
+            this_sampler.sample_hands_play = count
+            this_sampler.sample_boards_for_play = max(sampler.sample_boards_for_play, count)
+            try:
+                with model_lock_play:
+                    kind, worlds, _ = play_api(dealer_i, vuln[0], vuln[1], hands, models, this_sampler, contract, strain_i,
+                                               decl_i, auction, cards, cardplayer, False, features, verbose, samples_only=True)
+            except AssertionError as e:
+                raise BadRequest(f"Not this seat's turn to play, or the play does not fit the hands: {e}")
+            if kind != "samples":
+                raise BadRequest("The play is over: there is nothing left to sample for")
+            known = {position_i: hand_str, (decl_i + 2) % 4 if (decl_i + 2) % 4 != position_i else decl_i: dummy_str}
+            for hands_k, _ in worlds:
+                for s, h in known.items():
+                    hands_k[s] = h
+
+        answer = {
+            "position": position,
+            "seat": seat,
+            "requested": count,
+            "count": len(worlds),
+            "samples": [{"deal": "N:" + " ".join(h), "weight": round(w, 4)} for h, w in worlds[:count]],
+            "model": model_name(request.args),
+        }
+        answer["count"] = len(answer["samples"])
+        return json.dumps(answer)
+    except BadRequest as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        handle_exception(e)
+        return jsonify({"error": "An error occurred: {}".format(str(e))}), 400
+
 
 def get_binary_contract(position, vuln, hand_str, dummy_str, n_cards=32):
     X = np.zeros(2 + 2 * n_cards, dtype=np.float16)

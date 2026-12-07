@@ -406,3 +406,10 @@ def is_pyinstaller_executable():
         return True
 
     return False
+
+def ben_home(path):
+    """BEN's home folder, which holds models/ and BBA/: the parent of path when path is BEN's src
+    folder, else path itself (a package runs from its home). Only the last folder is dropped, so a
+    'src' higher up the path stays (issue #212: C:/Temp/src/ben-main/src)."""
+    path = os.path.normpath(path)
+    return os.path.dirname(path) if os.path.basename(path).lower() == "src" else path

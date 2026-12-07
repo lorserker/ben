@@ -24,7 +24,7 @@ ENV TF_CPP_MIN_LOG_LEVEL=2
 ENV CUDA_VISIBLE_DEVICES=""
 
 # Python source: gameapi.py + the modules it pulls in (no GUIs, no game.py/gameserver.py)
-COPY src/gameapi.py \
+COPY src/gameapi.py src/api_parse.py \
      src/botbidder.py src/botcardplayer.py src/botopeninglead.py \
      src/sample.py src/sample_jit.py src/claim.py src/util.py src/conf.py \
      src/objects.py src/deck52.py src/binary.py src/carding.py \

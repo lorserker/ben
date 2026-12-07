@@ -227,6 +227,57 @@ class Systems:
             "aliases": {alias: self.systems[key].name for key, system in self.systems.items() for alias in system.aliases},
         }
 
+    def opponents_card(self, opponents):
+        """The system the opponents' name names: the system itself or its alias ("MortyAI",
+        "Pidgin"), else the one system whose name starts with "<name>-" ("BEN" -> BEN-21GF).
+        None when there is none, or several."""
+        name = (opponents or "").strip()
+        if not name:
+            return None
+        if self.resolve(name) in self.systems:
+            return self.display_name(name)
+        prefixed = [s.name for s in self.systems.values() if s.name.upper().startswith(name.upper() + "-")]
+        return prefixed[0] if len(prefixed) == 1 else None
+
+    def preferred(self, event_type, opponents, conf=None):
+        """GET / `preferred` for a session (Seat Robot API section 4, "The session you are asked
+        about"): what this server would like to play and read the opponents with. Built up in order,
+        a later step winning: our own defaults (ourSystem, ourCarding); theirSystem and theirCarding
+        the system the opponents' name names (opponents_card); the [<event_type>] section of
+        preferred.conf; its [opponents] section, opponent name = system. A name this server does
+        not list for its parameter is dropped, so `preferred` never names one a request would be
+        refused for."""
+        result = {k: v for k, v in self.defaults.items() if k in ("ourSystem", "ourCarding")}
+        card = self.opponents_card(opponents)
+        if conf is not None and opponents and conf.has_section("opponents"):
+            for name, value in conf.items("opponents"):
+                if name.strip().upper() == opponents.strip().upper() and value.strip():
+                    card = value.strip()
+        if card:
+            result["theirSystem"] = card
+            result["theirCarding"] = card
+        if conf is not None and event_type and conf.has_section(event_type.strip().lower()):
+            for key, value in conf.items(event_type.strip().lower()):
+                match = next((p for p in PARAMETERS if p.lower() == key.strip().lower()), None)
+                if match and value.strip():
+                    result[match] = value.strip()
+
+        capabilities = self.capabilities()
+        listed = {
+            "ourSystem": capabilities["playsSystems"],
+            "theirSystem": capabilities["readsSystems"],
+            "ourCarding": capabilities["cardings"],
+            "theirCarding": capabilities["cardings"],
+        }
+        answer = {}
+        for key in PARAMETERS:
+            if key not in result:
+                continue
+            spelled = self.display_name(result[key]) if self.resolve(result[key]) in self.systems else result[key].upper()
+            if any(spelled.upper() == name.upper() for name in listed[key]):
+                answer[key] = next(name for name in listed[key] if name.upper() == spelled.upper())
+        return answer
+
     def carding(self, name, models):
         """GET /carding for one of the names capabilities() lists as cardings (default: ourCarding).
         None for a name this server does not know. A system name keeps the server's own pip rules,

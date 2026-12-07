@@ -64,7 +64,7 @@ import gc
 import psutil
 from nn.timing import ModelTimer
 
-version = '0.9.0.6'
+version = '0.9.0.7'
 init()
 
 # Check websockets version - 15.0+ removed path as handler argument
@@ -187,10 +187,10 @@ if opponentfile != "":
     # Override with information from opponent file
     print("Opponent:", opponentfile)
     configuration.read(opponentfile)
-    opponents = Opponents.from_conf(configuration, config_path.replace(os.path.sep + "src",""))
+    opponents = Opponents.from_conf(configuration, util.ben_home(config_path))
     sys.stderr.write(f"Expecting opponent: {opponents.name}\n")
 
-models = Models.from_conf(configuration, config_path.replace(os.path.sep + "src",""))
+models = Models.from_conf(configuration, util.ben_home(config_path))
 
 # Enable model timing for performance analysis
 ModelTimer.enabled = True
