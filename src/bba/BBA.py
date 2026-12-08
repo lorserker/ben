@@ -311,7 +311,8 @@ class BBABotBid:
                         print("Make sure the library exists and is not blocked by the OS (Properties > Unblock)")
                         print(f"Make sure the library is not write-protected{Fore.RESET}")
                         print('Error:', ex)
-                        sys.exit(1)
+                        # Raise rather than exit: in a server only this request should fail
+                        raise RuntimeError(f"Unable to load EPBot from {EPBot_NATIVE_PATH}: {ex}") from ex
         return cls._dll_loaded
     
 
@@ -434,9 +435,9 @@ class BBABotBid:
                     else:
                         # Convert other values to boolean (1 -> True, 0 -> False)
                         their_conventions[key] = bool(int(value))
-        except:
+        except Exception as ex:
             print(f"{Fore.RED}Error: Unable to load {self.their_system_file}{Style.RESET_ALL}")
-            sys.exit(1)
+            raise RuntimeError(f"Unable to load convention card {self.their_system_file}: {ex}") from ex
 
         our_conventions = {}
 
@@ -454,9 +455,9 @@ class BBABotBid:
                     else:
                         # Convert other values to boolean (1 -> True, 0 -> False)
                         our_conventions[key] = bool(int(value))
-        except:
-            print(f"{Fore.RED}Error: Unable to load {self.their_system_file}{Style.RESET_ALL}")
-            sys.exit(1)
+        except Exception as ex:
+            print(f"{Fore.RED}Error: Unable to load {self.our_system_file}{Style.RESET_ALL}")
+            raise RuntimeError(f"Unable to load convention card {self.our_system_file}: {ex}") from ex
 
         return our_conventions, their_conventions
 

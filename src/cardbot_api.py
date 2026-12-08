@@ -95,7 +95,16 @@ engine = CardbotEngine(CardbotConfig(
 ), base_path=base_path)
 sample_hands_for_review = conf.getint("cardbot", "sample_hands_for_review", fallback=20)
 
-dds = DDSolver(max_threads=conf.getint("dds", "dds_max_threads", fallback=0))
+# DDS_MAX_THREADS in the environment overrides the conf, so a container on a small host can be sized
+# without its own conf file: os.cpu_count() counts the host's cores even when docker --cpus caps them.
+_dds_threads_env = os.environ.get("DDS_MAX_THREADS", "").strip()
+try:
+    dds_max_threads = int(_dds_threads_env) if _dds_threads_env else conf.getint("dds", "dds_max_threads", fallback=0)
+except ValueError:
+    sys.exit(f"DDS_MAX_THREADS must be a whole number, not {_dds_threads_env!r}")
+dds = DDSolver(max_threads=dds_max_threads)
+print(f"DDSolver max threads {dds_max_threads or 'one per core'}"
+      + (" (DDS_MAX_THREADS)" if _dds_threads_env else ""), flush=True)
 
 # One card at a time: the DD solver already uses every core for a single card
 engine_lock = threading.Lock()

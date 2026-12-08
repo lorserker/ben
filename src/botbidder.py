@@ -1222,8 +1222,9 @@ class BotBid:
                                 deal = deck52.convert_cards(deal,0, "", self.rng, self.models.n_cards_bidding)
                                 deal = deck52.reorder_hand(deal)
                                 deal = "NESW"[self.dealer] + " " +find_vuln_text(self.vuln) + ' ' + deal
-                                if not self.models.suppress_warnings:
+                                if getattr(self.models, 'save_invalid_continuations', False):
                                     save_for_training(deal, '-'.join(auction).replace('PASS', 'P'))
+                                if not self.models.suppress_warnings:
                                     sys.stderr.write(f"{Fore.RED}Sampling: {'-'.join(auction_so_far).replace('PASS', 'P').replace('PAD_START-', '').replace('PAD_START', 'Opening')} with this deal {deal} ")
                                     sys.stderr.write(f"to avoid this auction {'-'.join(auction).replace('PASS', 'P')}\n{Style.RESET_ALL}")
                                     sys.stderr.write(f"Sample: {i}, Hand {hand_to_str(hands_np[i,turn_i,:], self.models.n_cards_bidding)} Bid not valid: {bidding.ID2BID[bid]} insta_score: {bid_list[i][bid]:.3f}\n")

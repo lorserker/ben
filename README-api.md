@@ -502,7 +502,7 @@ Returns explanations for all bids in an auction.
 | `who` | Algorithm that made the decision (NN, Simulation, etc.) |
 | `quality` | Confidence level (Good, Fair, etc.) |
 | `candidates` | Alternative options with scores |
-| `samples` | Sample hands generated for analysis |
+| `samples` | Sample hands generated for analysis. Only the first `sample_hands_for_review` of them (a config setting, 20 by default) are returned, so `len(samples)` is not the number of samples the decision was made on (that can be larger). Use `GET /samples` to ask the sampler for more deals |
 | `hcp` | HCP distribution estimates |
 | `shape` | Shape distribution estimates |
 | `model` | `/bid`, `/lead` and `/play`: the play engine, build and system that answered (see `default_model` in `GET /`) |

@@ -27,7 +27,16 @@ def find_best_temp_drive(
         Optional[str]: The full path to the target temporary directory base
                        (e.g., "D:\\app_isolated_temp"), or None if no suitable
                        preferred drive is found (caller should use system default).
+
+    BEN_TEMP_DIR, when set, is used as the base without probing any drive (for
+    restricted or sandboxed environments where probing a drive can stall).
     """
+    ben_temp_dir = os.environ.get("BEN_TEMP_DIR", "").strip()
+    if ben_temp_dir:
+        best_drive_path = os.path.join(ben_temp_dir, temp_subdir_name)
+        logging.info(f"BEN_TEMP_DIR is set: temporary files go to {best_drive_path}")
+        return best_drive_path
+
     best_drive_path = None
     max_free_space = -1
     chosen_drive_letter = None

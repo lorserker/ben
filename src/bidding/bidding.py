@@ -89,7 +89,8 @@ def last_contract(auction):
     return None
 
 def get_level(bid):
-    if bid =="P" or bid =="X" or bid == "XX":
+    """The level of a contract bid; 0 for every other call (P, PASS, X, XX, PAD_START, ...)."""
+    if not bid or not bid[0].isdigit():
         return 0
     return int(bid[0])
 

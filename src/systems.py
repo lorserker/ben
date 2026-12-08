@@ -165,9 +165,11 @@ class Systems:
             opponent_path = bidder_path
         loaded = {
             key(bidder_path): models.bidder_model,
-            key(opponent_path): models.opponent_model,
             key(configuration.get('bidding', 'info')): models.binfo_model,
         }
+        # Only a different path adds an opponent entry: with the same path the startup
+        # models share one network, and the bidder entry must not be overwritten
+        loaded.setdefault(key(opponent_path), models.opponent_model)
         opponent_info_path = configuration.get('bidding', 'opponent_info', fallback=None)
         if opponent_info_path and getattr(models, 'opponent_binfo_model', None) is not None:
             loaded[key(opponent_info_path)] = models.opponent_binfo_model

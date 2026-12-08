@@ -3,7 +3,7 @@
 This is a game engine for [bridge](https://en.wikipedia.org/wiki/Contract_bridge).
 It can be used as a robot player, to do analysis, or to develop AI for bridge.
 
-The engine is built using machine learning (neural networks) and the [double dummy solver](https://github.com/dds-bridge/dds), used through the `dds3` Python extension (see [src/ddsolver/README.md](src/ddsolver/README.md)).
+The engine is built using machine learning (neural networks) and a double dummy solver: [bridge-solver](https://github.com/BSalita/bridge-solver) where its library is shipped, otherwise [DDS](https://github.com/dds-bridge/dds) through the `dds3` Python extension (see [src/ddsolver/README.md](src/ddsolver/README.md)).
 
 To get a first impression of how the engine plays, please take a look at the [demo](https://lorserker.github.io/ben/demo/demo.html), or watch the bridge streamer Peter Hollands [demo the robot](https://www.youtube.com/watch?v=onG_V7vwxUk&t=150s) on IntoBridge.
 
@@ -31,7 +31,7 @@ For __Mac M1/M2__ users: you need to install [Homebrew](https://brew.sh/) if you
 
 For __Ubuntu__ users: you might have to install libboost using `sudo apt install libboost-thread-dev`.
 
-> **Double-dummy solver:** BEN's double-dummy solver uses the `dds3` extension (DDS 3.0.0), not the old `dds.dll` / `libdds.so`. Prebuilt copies are vendored per platform under `bin/dds3-win/`, `bin/dds3-linux/`, `bin/dds3-darwin/` and are loaded automatically. Each is a compiled extension **locked to Python 3.12**; to use a different Python or build for an unsupported platform, see [src/ddsolver/README.md](src/ddsolver/README.md). The `libdds` libraries kept under `bin/` are used only by the BGADLL/PIMC engine.
+> **Double-dummy solver:** Since 0.9.0.4 BEN solves with **bridge-solver** when its library is there (prebuilt under `bin/bsolver/` for windows-x64, linux-x64, linux-arm64 and macos-arm64), and with the `dds3` extension (DDS 3) otherwise. `BEN_DDS=dds3` or `BEN_DDS=bsolver` forces one. The `dds3` copies are vendored per platform under `bin/dds3-win/`, `bin/dds3-linux/`, `bin/dds3-darwin/` and are loaded automatically. Each is a compiled extension **locked to Python 3.12**; to use a different Python or build for an unsupported platform, see [src/ddsolver/README.md](src/ddsolver/README.md). The `libdds` libraries kept under `bin/` are used only by the BGADLL/PIMC engine.
 
 #### Running natively on Linux (including WSL)
 

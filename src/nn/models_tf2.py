@@ -639,6 +639,10 @@ class Models:
             play_verbose=play_verbose,
             bidding_verbose=bidding_verbose
         )
+        # Append deals where the bidding network continued with an invalid bid to training.ben
+        # in the working directory. A diagnostic for training; off by default, so a server never
+        # writes files as a side effect of a bid request.
+        models.save_invalid_continuations = conf.getboolean('models', 'save_invalid_continuations', fallback=False)
         # Card play by the neural network alone: no double dummy, PIMC or SuitC. For measuring
         # the play models themselves; off by default.
         models.play_nn_only = conf.getboolean('cardplay', 'play_nn_only', fallback=False)
