@@ -141,6 +141,16 @@ The container exposes three services:
 - **WebSocket**: ws://localhost:4443 - Real-time game server
 - **REST API**: http://localhost:8085 - API for bidding, play, and analysis (see [README-api.md](README-api.md)) 
 
+`ghcr.io/lorserker/ben-cardbot` is the slim card-play image ([Dockerfile.cardbot](Dockerfile.cardbot)):
+cardbot plays `/lead` and `/play` on port 8085, with no `/bid` and no TensorFlow. It is published for
+`linux/amd64` and `linux/arm64` under one version tag (arm64 since 0.9.0.8), and has no `:latest`, so pin
+the version. `DDS_MAX_THREADS` sets the solver's thread count without a conf file of your own; set it on a
+small host, because inside a container every host core counts even when `--cpus` caps the container:
+
+````
+$ docker run -d -p 8085:8085 -e DDS_MAX_THREADS=1 ghcr.io/lorserker/ben-cardbot:0.9.0.8
+````
+
 You can build it locally like below to test local changes. New Mac is ARM based (not x86), you need to build locally as well.
 
 ````

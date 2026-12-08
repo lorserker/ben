@@ -2,7 +2,9 @@ name: Create and publish ben-cardbot Docker image
 
 # Builds the slim card-play image (Dockerfile.cardbot: cardbot_api.py, cardbot with BEN-21GF's networks
 # in ONNX, no TensorFlow, no /bid) and publishes it to ghcr.io/<owner>/ben-cardbot. Triggered on the
-# same v* tags as the other images.
+# same v* tags as the other images. Multi-arch: linux/amd64 and linux/arm64 under one tag (arm64 since
+# 0.9.0.8, asked for by Rusty's author). arm64 uses bin/bsolver/linux-arm64; dds3 is x64-only and unused
+# there. The arm64 build is smoke-tested under QEMU with one /lead before anything is pushed.
 on:
   push:
     tags:
@@ -70,11 +72,45 @@ jobs:
             exit 1
           fi
           docker rm -f smoke
+      - name: Set up QEMU (arm64)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build arm64 image for smoke test
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.cardbot
+          platforms: linux/arm64
+          load: true
+          tags: ben-cardbot:smoke-arm64
+      # Emulated, so slow: one /lead proves the image starts, loads its networks and finds the arm64 solver
+      - name: Smoke test arm64 /lead
+        run: |
+          docker run -d --name smoke-arm64 --platform linux/arm64 -p 8086:8085 ben-cardbot:smoke-arm64
+          ok=
+          for i in $(seq 1 60); do
+            if [ "$(docker inspect -f '{{.State.Running}}' smoke-arm64)" != true ]; then
+              echo "Container exited during startup"; break
+            fi
+            out=$(curl -sS --max-time 180 'http://localhost:8086/lead?user=smoketest&dealer=N&seat=E&vul=&ctx=1N--3N----&hand=KQT52.Q3.J84.T92&tournament=imp' || true)
+            case "$out" in *'"card"'*) echo "lead: $out"; ok=1; break;; esac
+            sleep 5
+          done
+          docker exec smoke-arm64 uname -m
+          if [ -z "$ok" ]; then
+            docker logs --tail 50 smoke-arm64
+            exit 1
+          fi
+          docker rm -f smoke-arm64
       - name: Build and push Docker image
         uses: docker/build-push-action@v5
         with:
           context: .
           file: Dockerfile.cardbot
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
