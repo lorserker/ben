@@ -88,11 +88,11 @@ class CardbotConfig:
     play_floor: float = 1e-3
     # Weight on how well each world's LHO hand fits the actual opening lead (via BEN's lead NN):
     # lead_weight * log(max(score, lead_floor)). 0 turns it off.
-    lead_weight: float = 0.5
+    lead_weight: float = 0.0
     lead_floor: float = 1e-3
     # Soft 4th-hand logical inference: downweight unplayed higher cards a hidden 4th-hand player
     # failed to play when following suit and losing the trick to opponents.
-    fourth_hand_logic: bool = True
+    fourth_hand_logic: bool = False
     suit_belief_temp: float = 2.0
     nt_belief_temp: float = 1.0
     policy_blend: float = 0.04

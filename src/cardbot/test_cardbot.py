@@ -455,6 +455,8 @@ def test_score_worlds_opening_lead() -> None:
 
     eng = object.__new__(CardbotEngine)
     eng.cfg = CardbotConfig()
+    assert eng.cfg.lead_weight == 0.0
+    assert eng.cfg.fourth_hand_logic is False
     worlds = [[(1 << 13) - 1, ((1 << 13) - 1) << 13, ((1 << 13) - 1) << 26, ((1 << 13) - 1) << 39]]
     played_by = [0, 0, 0, 0]
     lead_cb = 12  # CA -> BEN S/C mapping handled by cb_card_to_ben
