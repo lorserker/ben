@@ -68,11 +68,17 @@ class HiddenSampler:
         if self.n_hidden == 2:
             self._ways2 = self._build_ways2()
 
-    def _build_ways2(self, weights: np.ndarray | None = None) -> np.ndarray:
-        """2-seat DP: w[i, a] = ways to deal cards[i:] with a left for seat 0."""
-        n = self.n_cards
-        max_a = self.need[0]
-        max_b = self.need[1]
+    @staticmethod
+    def _dp_ways2(
+        n: int,
+        max_a: int,
+        max_b: int,
+        can_a: list[bool],
+        can_b: list[bool],
+        w_a: np.ndarray | None,
+        w_b: np.ndarray | None,
+    ) -> np.ndarray:
+        """Generic 2-bucket DP: w[i, a] = ways to deal cards[i:] with a left for bucket 0."""
         w = np.zeros((n + 1, max_a + 1), dtype=np.float64)
         w[n, 0] = 1.0
         for i in range(n - 1, -1, -1):
@@ -81,18 +87,25 @@ class HiddenSampler:
             a_hi = min(max_a, rem)
             if a_lo > a_hi:
                 continue
-            d = self.domains[i]
             nxt = w[i + 1]
             cur = w[i]
-            w0 = float(weights[i, 0]) if weights is not None else 1.0
-            w1 = float(weights[i, 1]) if weights is not None else 1.0
-            if (d & 1) and w0 > 0.0:
+            wa = float(w_a[i]) if w_a is not None else 1.0
+            wb = float(w_b[i]) if w_b is not None else 1.0
+            if can_a[i] and wa > 0.0:
                 lo1 = max(1, a_lo)
                 if lo1 <= a_hi:
-                    cur[lo1 : a_hi + 1] += w0 * nxt[lo1 - 1 : a_hi]
-            if (d & 2) and w1 > 0.0:
-                cur[a_lo : a_hi + 1] += w1 * nxt[a_lo : a_hi + 1]
+                    cur[lo1 : a_hi + 1] += wa * nxt[lo1 - 1 : a_hi]
+            if can_b[i] and wb > 0.0:
+                cur[a_lo : a_hi + 1] += wb * nxt[a_lo : a_hi + 1]
         return w
+
+    def _build_ways2(self, weights: np.ndarray | None = None) -> np.ndarray:
+        """2-seat DP: w[i, a] = ways to deal cards[i:] with a left for seat 0."""
+        can0 = [(d & 1) != 0 for d in self.domains]
+        can1 = [(d & 2) != 0 for d in self.domains]
+        w0 = weights[:, 0] if weights is not None else None
+        w1 = weights[:, 1] if weights is not None else None
+        return self._dp_ways2(self.n_cards, self.need[0], self.need[1], can0, can1, w0, w1)
 
     def count(self) -> float:
         """Exact number of consistent hidden-hand deals (for 2 hidden seats; large estimate for 3)."""
@@ -299,25 +312,165 @@ class HiddenSampler:
                 out.append(h)
             return out
 
-        # 3 hidden seats (opening lead: no voids yet, fast vectorized random deal)
-        cards_arr = np.asarray(self.cards, dtype=np.int32)
-        n0, n1, _n2 = self.need
+        # 3 hidden seats (opening lead)
+        if sum(self.need) != self.n_cards:
+            return []
+        if self.n_cards == 0:
+            return [base]
+        if card_weights is not None:
+            res = self._sample3_weighted(n_draw, base, rng, card_weights)
+            if res is not None:
+                return res
+        return self._sample3_uniform(n_draw, base, rng)
+
+    def _pack3(
+        self,
+        base: list[int],
+        m0: np.ndarray,
+        m1: np.ndarray,
+        m2: np.ndarray,
+    ) -> list[list[int]]:
         s0, s1, s2 = self.hidden_seats[0], self.hidden_seats[1], self.hidden_seats[2]
-        # Vectorized random permutation of 39 cards across all n_draw worlds
-        keys = rng.random((n_draw, self.n_cards))
-        perms = np.argsort(keys, axis=1)
-        bits = (np.uint64(1) << cards_arr.astype(np.uint64))[perms]
-        m0_arr = np.bitwise_or.reduce(bits[:, :n0], axis=1) if n0 > 0 else np.zeros(n_draw, dtype=np.uint64)
-        m1_arr = np.bitwise_or.reduce(bits[:, n0 : n0 + n1], axis=1) if n1 > 0 else np.zeros(n_draw, dtype=np.uint64)
-        m2_arr = np.bitwise_or.reduce(bits[:, n0 + n1 :], axis=1) if (self.n_cards - n0 - n1) > 0 else np.zeros(n_draw, dtype=np.uint64)
-        m0_l = m0_arr.tolist()
-        m1_l = m1_arr.tolist()
-        m2_l = m2_arr.tolist()
-        out = []
-        for k in range(n_draw):
+        m0_l = m0.tolist()
+        m1_l = m1.tolist()
+        m2_l = m2.tolist()
+        out: list[list[int]] = []
+        for k in range(len(m0_l)):
             h = base.copy()
             h[s0] = int(m0_l[k])
             h[s1] = int(m1_l[k])
             h[s2] = int(m2_l[k])
             out.append(h)
         return out
+
+    def _sample3_uniform(
+        self,
+        n_draw: int,
+        base: list[int],
+        rng: np.random.Generator,
+    ) -> list[list[int]]:
+        """Fast vectorized uniform 3-seat deal (when no BeliefNet weights apply)."""
+        cards_arr = np.asarray(self.cards, dtype=np.int32)
+        n0, n1, _n2 = self.need
+        keys = rng.random((n_draw, self.n_cards))
+        perms = np.argsort(keys, axis=1)
+        bits = (np.uint64(1) << cards_arr.astype(np.uint64))[perms]
+        m0_arr = np.bitwise_or.reduce(bits[:, :n0], axis=1) if n0 > 0 else np.zeros(n_draw, dtype=np.uint64)
+        m1_arr = np.bitwise_or.reduce(bits[:, n0 : n0 + n1], axis=1) if n1 > 0 else np.zeros(n_draw, dtype=np.uint64)
+        m2_arr = (
+            np.bitwise_or.reduce(bits[:, n0 + n1 :], axis=1)
+            if (self.n_cards - n0 - n1) > 0
+            else np.zeros(n_draw, dtype=np.uint64)
+        )
+        return self._pack3(base, m0_arr, m1_arr, m2_arr)
+
+    def _sample3_weighted(
+        self,
+        n_draw: int,
+        base: list[int],
+        rng: np.random.Generator,
+        card_weights: np.ndarray,
+    ) -> list[list[int]] | None:
+        """Two-stage vectorized DP proposal sampling for 3 hidden seats (opening lead)."""
+        n = self.n_cards
+        n0, n1, n2 = self.need
+        cw3 = np.asarray([card_weights[c, :3] for c in self.cards], dtype=np.float64)
+        if not np.all(np.isfinite(cw3)) or np.any(cw3 < 0.0):
+            return None
+
+        dom_ok = np.array([[(d & 1) != 0, (d & 2) != 0, (d & 4) != 0] for d in self.domains], dtype=bool)
+        cw3 = np.where(dom_ok, cw3, 0.0)
+        row_max = cw3.max(axis=1, keepdims=True)
+        if np.any(row_max <= 0.0):
+            return None
+        cw3 = cw3 / row_max
+
+        # Stage 1: partition into seat 0 (need n0) vs seats {1, 2} (need n1 + n2).
+        can0 = dom_ok[:, 0].tolist()
+        can12 = (dom_ok[:, 1] | dom_ok[:, 2]).tolist()
+        w0_arr = cw3[:, 0]
+        w12_arr = cw3[:, 1] + cw3[:, 2]
+        w1 = self._dp_ways2(n, n0, n1 + n2, can0, can12, w0_arr, w12_arr)
+        if not np.isfinite(w1[0, n0]) or w1[0, n0] <= 0.0:
+            return None
+
+        rem0 = np.full(n_draw, n0, dtype=np.int32)
+        m0 = np.zeros(n_draw, dtype=np.uint64)
+        in_rest = np.zeros((n, n_draw), dtype=bool)
+        u1 = rng.random((n, n_draw))
+        for i in range(n):
+            bit = np.uint64(1 << self.cards[i])
+            c0, c12 = can0[i], can12[i]
+            if c0 and c12:
+                can_take0 = rem0 > 0
+                r0_dec = np.where(can_take0, rem0 - 1, 0)
+                nxt = w1[i + 1]
+                mass0 = np.where(can_take0, float(w0_arr[i]) * nxt[r0_dec], 0.0)
+                mass12 = float(w12_arr[i]) * nxt[rem0]
+                tot = mass0 + mass12
+                take0 = (tot > 0.0) & ((u1[i] * tot) < mass0)
+                m0 = np.where(take0, m0 | bit, m0)
+                rem0 = np.where(take0, rem0 - 1, rem0)
+                in_rest[i] = ~take0
+            elif c0:
+                m0 |= bit
+                rem0 -= 1
+            else:
+                in_rest[i] = True
+
+        # Stage 2: vectorized conditional 2-seat DP over each world's remaining {1, 2} subset.
+        dp = np.zeros((n + 1, n_draw, n1 + 1), dtype=np.float64)
+        dp[n, :, 0] = 1.0
+        for i in range(n - 1, -1, -1):
+            nxt = dp[i + 1]
+            cur = dp[i]
+            tr = in_rest[i]
+            nt = ~tr
+            if np.any(nt):
+                cur[nt] = nxt[nt]
+            if np.any(tr):
+                d = self.domains[i]
+                w1i = float(cw3[i, 1])
+                w2i = float(cw3[i, 2])
+                if (d & 2) and w1i > 0.0 and n1 > 0:
+                    cur[tr, 1:] += w1i * nxt[tr, :-1]
+                if (d & 4) and w2i > 0.0:
+                    cur[tr] += w2i * nxt[tr]
+
+        tot_w2 = dp[0, :, n1]
+        if not np.all(np.isfinite(tot_w2)) or np.any(tot_w2 <= 0.0):
+            return None
+
+        rows = np.arange(n_draw)
+        rem1 = np.full(n_draw, n1, dtype=np.int32)
+        m1 = np.zeros(n_draw, dtype=np.uint64)
+        m2 = np.zeros(n_draw, dtype=np.uint64)
+        u2 = rng.random((n, n_draw))
+        zeros_draw = np.zeros(n_draw, dtype=np.float64)
+        for i in range(n):
+            tr = in_rest[i]
+            if not np.any(tr):
+                continue
+            nxt = dp[i + 1]
+            d = self.domains[i]
+            bit = np.uint64(1 << self.cards[i])
+            w1i = float(cw3[i, 1])
+            w2i = float(cw3[i, 2])
+            if (d & 2) and w1i > 0.0 and n1 > 0:
+                can1 = rem1 > 0
+                r1_dec = np.where(can1, rem1 - 1, 0)
+                mass1 = np.where(can1, w1i * nxt[rows, r1_dec], 0.0)
+            else:
+                mass1 = zeros_draw
+            if (d & 4) and w2i > 0.0:
+                mass2 = w2i * nxt[rows, rem1]
+            else:
+                mass2 = zeros_draw
+            tot = mass1 + mass2
+            take1 = tr & (tot > 0.0) & ((u2[i] * tot) < mass1)
+            take2 = tr & (~take1)
+            m1 = np.where(take1, m1 | bit, m1)
+            m2 = np.where(take2, m2 | bit, m2)
+            rem1 = np.where(take1, rem1 - 1, rem1)
+
+        return self._pack3(base, m0, m1, m2)

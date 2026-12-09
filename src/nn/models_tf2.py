@@ -688,6 +688,9 @@ class Models:
                 belief_nt=conf.get('cardbot', 'belief_nt', fallback='models/onnx/cardbot_v2_belief_nt.onnx'),
                 worlds=conf.getint('cardbot', 'worlds', fallback=200),
                 pool=conf.getint('cardbot', 'pool', fallback=6),
+                lead_pool=conf.getint('cardbot', 'lead_pool', fallback=0),
+                lead_belief_temp=conf.getfloat('cardbot', 'lead_belief_temp', fallback=0.0),
+                pip_pool=conf.get('cardbot', 'pip_pool', fallback='sum').strip(),
                 auc_weight=conf.getfloat('cardbot', 'auc_weight', fallback=0.45),
                 auc_weight_opponents=(conf.getfloat('cardbot', 'auc_weight_opponents')
                                       if conf.has_option('cardbot', 'auc_weight_opponents') else None),

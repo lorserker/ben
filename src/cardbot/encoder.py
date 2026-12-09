@@ -20,6 +20,7 @@ K_RICH_STATE_DIM = 629
 K_PLY_DIM = 66
 K_RICH_PLY_DIM = 78
 K_RICH_MAX_AUC = 32
+K_ACTION_DIM = 76
 K_NT = 4
 # BEN bidinfo block (3 HCP + 3x4 suit lengths) inside both the 585 and 629 state vectors
 K_BIDINFO = slice(570, 585)
@@ -413,3 +414,73 @@ def encode_rich_state(
         history = np.zeros((1, K_RICH_PLY_DIM), dtype=np.float32)
 
     return state, history, total_len
+
+
+def encode_actions(
+    *,
+    seat: int,
+    cb_strain: int,
+    own_mask: int,
+    played_mask: int,
+    cur_trick_seats: list[int],
+    cur_trick_cards: list[int],
+    legal_cb: list[int],
+) -> np.ndarray:
+    """Encode legal actions [K, 76] matching C++ encodeBridgeAction bit-for-bit."""
+    k_cnt = len(legal_cb)
+    out = np.zeros((k_cnt, K_ACTION_DIM), dtype=np.float32)
+    if k_cnt == 0:
+        return out
+
+    has_cur = len(cur_trick_cards) > 0
+    if has_cur:
+        led = cur_trick_cards[0] // 13
+        wi = trick_winner_idx(cur_trick_cards, cb_strain)
+        wc = cur_trick_cards[wi]
+        wc_suit, wc_rank = wc // 13, wc % 13
+        partner_win = (cur_trick_seats[wi] & 1) == (seat & 1)
+    else:
+        led = -1
+        wc_suit = wc_rank = -1
+        partner_win = False
+
+    # Precompute suit lengths and whether the top unplayed card of each suit matches
+    suit_lens = [float(((own_mask >> (su * 13)) & 0x1FFF).bit_count()) / 13.0 for su in range(4)]
+    top_unplayed = []
+    for su in range(4):
+        unplayed = 0x1FFF & ~((played_mask >> (su * 13)) & 0x1FFF)
+        top_unplayed.append((unplayed.bit_length() - 1) if unplayed else -1)
+
+    for k, card in enumerate(legal_cb):
+        su = card // 13
+        rk = card % 13
+        cs = canon_suit(su, cb_strain)
+        cc = cs * 13 + rk
+        is_trump = cb_strain != K_NT and su == cb_strain
+
+        out[k, cc] = 1.0
+        out[k, 52 + cs] = 1.0
+        out[k, 56 + rk] = 1.0
+        if is_trump:
+            out[k, 69] = 1.0
+
+        if has_cur:
+            follows = su == led
+            is_ruff = (not follows) and is_trump
+            beats = (su == wc_suit and rk > wc_rank) or (is_trump and wc_suit != cb_strain)
+            pwin = partner_win
+        else:
+            follows = True
+            is_ruff = False
+            beats = False
+            pwin = False
+
+        is_master = rk == top_unplayed[su]
+        out[k, 70] = 1.0 if beats else 0.0
+        out[k, 71] = 1.0 if is_master else 0.0
+        out[k, 72] = 1.0 if follows else 0.0
+        out[k, 73] = 1.0 if is_ruff else 0.0
+        out[k, 74] = 1.0 if pwin else 0.0
+        out[k, 75] = suit_lens[su]
+
+    return out

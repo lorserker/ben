@@ -37,6 +37,7 @@ from cardbot.encoder import (
     ben_strain_to_cb,
     canon_card,
     cb_card_to_ben,
+    encode_actions,
     encode_rich_state,
     encode_state,
     trick_winner_idx,
@@ -68,6 +69,11 @@ class CardbotConfig:
     belief_nt: str = "models/onnx/cardbot_v2_belief_nt.onnx"
     worlds: int = 200
     pool: int = 6
+    # Optional opening-lead (ply == 0) overrides (0 = reuse pool; 0.0 = skip 3-seat BeliefNet bdraw).
+    lead_pool: int = 0
+    lead_belief_temp: float = 0.0
+    # Aggregate 52-card FastPolicy pip probs onto BEN's 32-card 'x' slot ("sum" or "max").
+    pip_pool: str = "sum"
     auc_weight: float = 0.45
     # Weight on the opponents' bids in the auction likelihood (None: same as auc_weight).
     # Lower it when the opponents play a system BEN's opponent model does not know.
@@ -204,6 +210,8 @@ class CardbotEngine:
     def __init__(self, cfg: CardbotConfig, base_path: str = ".") -> None:
         if cfg.mask_bidinfo not in ("off", "belief", "all"):
             raise ValueError(f"[cardbot] mask_bidinfo must be off, belief or all, got '{cfg.mask_bidinfo}'")
+        if cfg.pip_pool not in ("sum", "max"):
+            raise ValueError(f"[cardbot] pip_pool must be sum or max, got '{cfg.pip_pool}'")
         self.cfg = cfg
         self.base_path = base_path
         sess_opts = ort.SessionOptions()
@@ -228,16 +236,57 @@ class CardbotEngine:
         self._fast_nt_in = self.fast_nt.get_inputs()[0].name
         self._fast_suit_dim = int(self.fast_suit.get_inputs()[0].shape[1])
         self._fast_nt_dim = int(self.fast_nt.get_inputs()[0].shape[1])
+        self._fast_suit_seq = len(self.fast_suit.get_inputs()) >= 3
+        self._fast_nt_seq = len(self.fast_nt.get_inputs()) >= 3
+        self._fast_suit_qgru = len(self.fast_suit.get_inputs()) >= 4
+        self._fast_nt_qgru = len(self.fast_nt.get_inputs()) >= 4
+        self._fast_suit_dual = len(self.fast_suit.get_outputs()) >= 2
+        self._fast_nt_dual = len(self.fast_nt.get_outputs()) >= 2
         self._belief_suit_dim = int(self.belief_suit.get_inputs()[0].shape[1])
         self._belief_nt_dim = int(self.belief_nt.get_inputs()[0].shape[1])
         # Small LRU-style cache for bidinfo (keyed by (auction, vuln, seat, own_mask))
         self._bidinfo_cache: dict[tuple, np.ndarray] = {}
 
-    def _run_fast(self, state: np.ndarray, cb_strain: int) -> np.ndarray:
-        x = state[None, :]
+    def _run_fast(
+        self,
+        state: np.ndarray,
+        history: np.ndarray,
+        n_plies: int,
+        cb_strain: int,
+        matchpoint: bool = False,
+        actions: np.ndarray | None = None,
+    ) -> np.ndarray:
         if cb_strain == K_NT:
-            return self.fast_nt.run(None, {self._fast_nt_in: x})[0][0]
-        return self.fast_suit.run(None, {self._fast_suit_in: x})[0][0]
+            sess, in_name = self.fast_nt, self._fast_nt_in
+            is_seq, is_qgru, is_dual = self._fast_nt_seq, self._fast_nt_qgru, self._fast_nt_dual
+        else:
+            sess, in_name = self.fast_suit, self._fast_suit_in
+            is_seq, is_qgru, is_dual = self._fast_suit_seq, self._fast_suit_qgru, self._fast_suit_dual
+        if is_qgru:
+            assert actions is not None
+            outs = sess.run(
+                None,
+                {
+                    "state": state[None, :],
+                    "history": history[None, :, :],
+                    "has_hist": np.array([[1.0 if n_plies > 0 else 0.0]], dtype=np.float32),
+                    "actions": actions[None, :, :],
+                },
+            )
+        elif is_seq:
+            outs = sess.run(
+                None,
+                {
+                    "state": state[None, :],
+                    "history": history[None, :, :],
+                    "has_hist": np.array([[1.0 if n_plies > 0 else 0.0]], dtype=np.float32),
+                },
+            )
+        else:
+            outs = sess.run(None, {in_name: state[None, :]})
+        if is_dual and matchpoint:
+            return outs[1][0]
+        return outs[0][0]
 
     def _run_belief_probs(
         self,
@@ -246,10 +295,15 @@ class CardbotEngine:
         n_plies: int,
         marg_canon: np.ndarray,
         cb_strain: int,
+        temp_override: float | None = None,
     ) -> np.ndarray:
         """Return calibrated per-card hidden-seat probabilities [52, 3] in canonical card order."""
         sess = self.belief_nt if cb_strain == K_NT else self.belief_suit
-        temp = self.cfg.nt_belief_temp if cb_strain == K_NT else self.cfg.suit_belief_temp
+        temp = (
+            float(temp_override)
+            if temp_override is not None
+            else (self.cfg.nt_belief_temp if cb_strain == K_NT else self.cfg.suit_belief_temp)
+        )
         has_hist = np.array([[1.0 if n_plies > 0 else 0.0]], dtype=np.float32)
         delta = sess.run(
             None,
@@ -503,6 +557,8 @@ class CardbotEngine:
                 else (state_rich, hist_rich, hist_rich_len)
             )
             fast_state = state_rich if fast_dim == K_RICH_STATE_DIM else state_base
+            fast_hist = hist_rich if fast_dim == K_RICH_STATE_DIM else hist_base
+            fast_hist_len = hist_rich_len if fast_dim == K_RICH_STATE_DIM else hist_base_len
             belief_state = state_rich if belief_dim == K_RICH_STATE_DIM else state_base
             belief_hist = hist_rich if belief_dim == K_RICH_STATE_DIM else hist_base
             belief_hist_len = hist_rich_len if belief_dim == K_RICH_STATE_DIM else hist_base_len
@@ -526,14 +582,32 @@ class CardbotEngine:
                 tricks_ew=tricks_ew,
                 bidinfo_seat=bidinfo_seat,
             )
+            fast_hist, fast_hist_len = belief_hist, belief_hist_len
             belief_state = fast_state
 
         if bidinfo_seat is not None and self.cfg.mask_bidinfo != "off":
             fast_state, belief_state = self._mask_bidinfo_states(self.cfg.mask_bidinfo, fast_state, belief_state)
 
-        # 1. FastPolicy root prior & tie-breaker probabilities
-        fast_logits = self._run_fast(fast_state, cb_strain)
-        legal_logits = np.array([float(fast_logits[canon_card(c, cb_strain)]) for c in legal_cb], dtype=np.float64)
+        # 1. FastPolicy / DualSeqPolicy / DualQGRU root prior & tie-breaker probabilities
+        is_mp = bool(getattr(models, "matchpoint", False))
+        is_qgru = self._fast_nt_qgru if cb_strain == K_NT else self._fast_suit_qgru
+        if is_qgru:
+            fast_actions = encode_actions(
+                seat=seat_nesw,
+                cb_strain=cb_strain,
+                own_mask=own_mask,
+                played_mask=played_mask,
+                cur_trick_seats=cur_seats,
+                cur_trick_cards=cur_cards,
+                legal_cb=legal_cb,
+            )
+            fast_logits = self._run_fast(
+                fast_state, fast_hist, fast_hist_len, cb_strain, matchpoint=is_mp, actions=fast_actions
+            )
+            legal_logits = np.asarray(fast_logits, dtype=np.float64)
+        else:
+            fast_logits = self._run_fast(fast_state, fast_hist, fast_hist_len, cb_strain, matchpoint=is_mp)
+            legal_logits = np.array([float(fast_logits[canon_card(c, cb_strain)]) for c in legal_cb], dtype=np.float64)
         mx_f = float(legal_logits.max())
         fp_exp = np.exp(np.clip(legal_logits - mx_f, -40.0, 0.0))
         fast_probs = fp_exp / max(float(fp_exp.sum()), 1e-12)
@@ -552,8 +626,9 @@ class CardbotEngine:
 
         w_cnt = max(1, int(self.cfg.worlds))
         pool = max(1, int(self.cfg.pool))
+        eff_pool = max(1, int(self.cfg.lead_pool)) if (n_plies == 0 and int(self.cfg.lead_pool) > 0) else pool
         do_auc = bool(auction) and (models.bidder_model is not None)
-        n_draw = w_cnt * pool if do_auc else w_cnt
+        n_draw = w_cnt * eff_pool if do_auc else w_cnt
 
         total_worlds = hsamp.count()
         enumerated = False
@@ -561,12 +636,20 @@ class CardbotEngine:
         belief_probs_cb: np.ndarray | None = None
         m_raw: np.ndarray | None = None
 
-        if n_plies > 0 and hsamp.n_hidden >= 2:
+        run_belief = n_plies > 0 or (self.cfg.lead_belief_temp > 0.0 and belief_hist_len > 0)
+        if run_belief and hsamp.n_hidden >= 2:
             m_raw = hsamp.card_marginals()
             marg_canon = np.zeros((K_CARDS, 3), dtype=np.float32)
             for c in range(K_CARDS):
                 marg_canon[canon_card(c, cb_strain)] = m_raw[c]
-            probs_canon = self._run_belief_probs(belief_state, belief_hist, belief_hist_len, marg_canon, cb_strain)
+            probs_canon = self._run_belief_probs(
+                belief_state,
+                belief_hist,
+                belief_hist_len,
+                marg_canon,
+                cb_strain,
+                temp_override=(self.cfg.lead_belief_temp if n_plies == 0 else None),
+            )
             belief_probs_cb = np.zeros((K_CARDS, 3), dtype=np.float64)
             for c in range(K_CARDS):
                 belief_probs_cb[c] = probs_canon[canon_card(c, cb_strain)]
@@ -687,6 +770,7 @@ class CardbotEngine:
             declarer_nesw=declarer_nesw,
             tricks_ns=tricks_ns,
             tricks_ew=tricks_ew,
+            matchpoint=is_mp,
             quality=quality,
         )
 
@@ -700,11 +784,17 @@ class CardbotEngine:
 
     def fast_scores_nn(self, ev: SimpleNamespace, n_cards_play: int) -> np.ndarray:
         """Map cardbot's 52-card FastPolicy probabilities onto BEN's n_cards_play (32 or 52) index."""
+        use_max = self is not None and self.cfg.pip_pool == "max"
         scores = np.zeros(n_cards_play, dtype=np.float32)
         for cb_c, p in zip(ev.legal_cb, ev.fast_probs):
             c52 = cb_card_to_ben(cb_c)
             idx = deck52.card52to32(c52) if n_cards_play == 32 else c52
-            scores[idx] += float(p)
+            val = float(p)
+            if use_max:
+                if val > scores[idx]:
+                    scores[idx] = val
+            else:
+                scores[idx] += val
         return scores
 
     def _pick_from_eval(self, ev: SimpleNamespace, *, contract: str, is_decl_vuln: bool, seat_nesw: int, sample_hands_for_review: int) -> CardResp:
@@ -730,7 +820,8 @@ class CardbotEngine:
             [float(scoring.score(contract, is_decl_vuln, t)) for t in range(14)], dtype=np.float64
         )
 
-        # val[i, w] = signed duplicate score for legal move i on world w (minus tiny rank tie-break)
+        # val[i, w] = expected tricks (x100) at MP or signed duplicate score at IMPs (minus tiny rank tie-break)
+        is_mp = bool(getattr(ev, "matchpoint", False))
         val = np.zeros((nm, nw), dtype=np.float64)
         side_tricks = np.zeros((nm, nw), dtype=np.float64)
         made_arr = np.zeros((nm, nw), dtype=np.float64)
@@ -743,7 +834,10 @@ class CardbotEngine:
             tot_decl = (decl_so_far + rem_tr) if seat_is_decl else (decl_so_far + (rem_total - rem_tr))
             tot_decl = np.clip(tot_decl, 0, 13)
             ds = score_by_decl_tr[tot_decl]
-            val[i] = (ds if seat_is_decl else -ds) - 1e-6 * float(cb_c % 13)
+            if is_mp:
+                val[i] = 100.0 * side_tricks[i] - 1e-6 * float(cb_c % 13)
+            else:
+                val[i] = (ds if seat_is_decl else -ds) - 1e-6 * float(cb_c % 13)
             made_arr[i] = (tot_decl >= target_decl).astype(np.float64) if seat_is_decl else (tot_decl < target_decl).astype(np.float64)
 
         # 6. Exact cardbot QBlend (pb = 0.04 centered on mean with slope 500) + paired-SE overrule guard

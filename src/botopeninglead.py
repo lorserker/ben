@@ -141,7 +141,7 @@ class BotLead:
         suit_adjust = self._opening_lead_suit_adjust(auction, contract)
         real_scores = calculate.calculate_score(ev.dd_solved, 0, 0, scores_by_trick)
         if self.models.matchpoint:
-            mp_scores = calculate.calculate_mp_score_probability(real_scores, ev.weights)
+            mp_scores = calculate.calculate_mp_score(real_scores, weights=ev.weights)
             imp_scores = None
         else:
             mp_scores = None
@@ -158,7 +158,7 @@ class BotLead:
             e_decl_tricks = float(wts @ (13.0 - dt))
             p_defeat = float(wts[dt >= tricks_needed_to_set].sum())
             adj = suit_adjust[c52 // 13]
-            e_mp = None if mp_scores is None else float(mp_scores[c52]) + 10.0 * adj
+            e_mp = None if mp_scores is None else float(mp_scores[c52]) + 0.2 * adj
             e_imp = None if imp_scores is None else float(imp_scores[c52]) + adj
             candidate_cards.append(CandidateCard(
                 card=Card.from_code(int(c52)),
@@ -171,7 +171,7 @@ class BotLead:
             ))
 
         if self.models.matchpoint:
-            candidate_cards.sort(key=lambda c: (c.expected_score_mp, round(c.insta_score, 3)), reverse=True)
+            candidate_cards.sort(key=lambda c: (c.expected_score_mp, -c.expected_tricks_dd, round(c.insta_score, 3)), reverse=True)
             who = "Cardbot-MP"
         else:
             candidate_cards.sort(key=lambda c: (c.expected_score_imp, round(c.insta_score, 3)), reverse=True)

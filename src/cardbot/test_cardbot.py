@@ -298,13 +298,89 @@ def test_rich_encoder_shapes_and_auction() -> None:
     assert hi[4, 77] == 1.0            # redouble token
 
 
+def test_sampler_3seat_weighted_draw() -> None:
+    import time
+
+    own = (1 << 13) - 1  # observer holds all 13 clubs
+    unseen = ((1 << 52) - 1) ^ own
+    samp = HiddenSampler(
+        observer=0,
+        declarer=3,
+        dummy_visible=False,
+        known_masks={0: own},
+        played_mask=0,
+        hand_counts=[13, 13, 13, 13],
+        void_suits=[0, 0, 0, 0],
+    )
+    assert samp.hidden_seats == [1, 2, 3]
+
+    rng = np.random.default_rng(123)
+    w = np.ones((52, 3), dtype=np.float64)
+    w[13] = [20.0, 1.0, 1.0]  # favor hidden slot 0 (seat 1)
+    w[14] = [1.0, 20.0, 1.0]  # favor hidden slot 1 (seat 2)
+    w[15] = [1.0, 1.0, 20.0]  # favor hidden slot 2 (seat 3)
+
+    _ = samp.sample_batch(32, rng, card_weights=w)  # warm up NumPy allocators
+    t0 = time.perf_counter()
+    batch = samp.sample_batch(4000, rng, card_weights=w)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert elapsed_ms < 50.0, f"3-seat weighted sample_batch(4000) took {elapsed_ms:.1f} ms (>= 50 ms)"
+    assert len(batch) == 4000
+
+    hits = [0, 0, 0]
+    for h in batch:
+        assert h[0] == own
+        assert h[1].bit_count() == 13 and h[2].bit_count() == 13 and h[3].bit_count() == 13
+        assert (h[1] & h[2]) == 0 and (h[1] & h[3]) == 0 and (h[2] & h[3]) == 0
+        assert (h[1] | h[2] | h[3]) == unseen
+        hits[0] += (h[1] >> 13) & 1
+        hits[1] += (h[2] >> 14) & 1
+        hits[2] += (h[3] >> 15) & 1
+    for k in range(3):
+        assert hits[k] > 3000, f"slot {k} hits={hits[k]}/4000 did not shift strongly toward card_weights"
+
+    # Invalid negative weights cleanly fall back to valid uniform 3-seat deals
+    bad_w = np.full((52, 3), -1.0, dtype=np.float64)
+    fb = samp.sample_batch(16, rng, card_weights=bad_w)
+    assert len(fb) == 16
+    for h in fb:
+        assert h[1].bit_count() == 13 and h[2].bit_count() == 13 and h[3].bit_count() == 13
+        assert (h[1] | h[2] | h[3]) == unseen
+
+
+def test_fast_scores_nn_max_pool() -> None:
+    from types import SimpleNamespace
+    import deck52
+    from cardbot.engine import CardbotConfig, CardbotEngine
+    from cardbot.encoder import ben_card_to_cb
+
+    ev = SimpleNamespace(
+        legal_cb=[ben_card_to_cb(0), ben_card_to_cb(11), ben_card_to_cb(12)],
+        fast_probs=np.array([0.6, 0.25, 0.15], dtype=np.float32),
+    )
+    s_max = CardbotEngine.fast_scores_nn(SimpleNamespace(cfg=CardbotConfig(pip_pool="max")), ev, 32)
+    assert abs(float(s_max[deck52.card52to32(0)]) - 0.6) < 1e-6
+    assert abs(float(s_max[deck52.card52to32(11)]) - 0.25) < 1e-6
+
+    s_sum = CardbotEngine.fast_scores_nn(SimpleNamespace(cfg=CardbotConfig(pip_pool="sum")), ev, 32)
+    assert abs(float(s_sum[deck52.card52to32(11)]) - 0.40) < 1e-6
+
+    try:
+        CardbotEngine(CardbotConfig(pip_pool="invalid"))
+        assert False, "expected ValueError for invalid pip_pool"
+    except ValueError:
+        pass
+
+
 if __name__ == "__main__":
     test_card_and_suit_roundtrip()
     test_trick_winner()
     test_sampler_counts_marginals_and_weighted_draw()
+    test_sampler_3seat_weighted_draw()
     test_encoder_shapes()
     test_cardbot_role()
     test_fast_scores_nn()
+    test_fast_scores_nn_max_pool()
     test_auction_ll_opponent_weight()
     test_mask_bidinfo_states()
     test_select_lead_card_in_suit()
