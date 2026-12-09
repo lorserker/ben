@@ -707,7 +707,7 @@ class CardPlayer:
 
             if use_probability:
                 if self.models.matchpoint:
-                    card_ev = calculate.calculate_mp_score(real_scores, weights=probabilities_list)
+                    card_ev = calculate.calculate_mp_score_probability(dd_solved,probabilities_list)
                 else:
                     card_ev = calculate.calculate_imp_score_probability(real_scores,probabilities_list)
             else:
@@ -1413,7 +1413,7 @@ class CardPlayer:
                     expected_tricks_dd=round(e_tricks + adjust_card,3),
                     p_make_contract=e_make,
                     **({
-                        "expected_score_mp": round(e_score + 0.04 * suit_adjust[card52 // 13], 4)
+                        "expected_score_mp": round(e_score + 20 * suit_adjust[card52 // 13],0)
                     } if self.models.matchpoint and self.models.use_real_imp_or_mp else
                     {
                         "expected_score_imp": round(e_score + adjust_card,2)
