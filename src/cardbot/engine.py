@@ -86,6 +86,13 @@ class CardbotConfig:
     # models (the caller's play_check): play_weight * log(max(score, play_floor)). 0 turns it off.
     play_weight: float = 0.5
     play_floor: float = 1e-3
+    # Weight on how well each world's LHO hand fits the actual opening lead (via BEN's lead NN):
+    # lead_weight * log(max(score, lead_floor)). 0 turns it off.
+    lead_weight: float = 0.5
+    lead_floor: float = 1e-3
+    # Soft 4th-hand logical inference: downweight unplayed higher cards a hidden 4th-hand player
+    # failed to play when following suit and losing the trick to opponents.
+    fourth_hand_logic: bool = True
     suit_belief_temp: float = 2.0
     nt_belief_temp: float = 1.0
     policy_blend: float = 0.04
@@ -412,6 +419,35 @@ class CardbotEngine:
                 ll_opp += np.asarray(seat_ll, dtype=np.float64)
         return ll_partner, ll_opp
 
+    def _score_worlds_opening_lead(
+        self,
+        *,
+        worlds: list[list[int]],
+        lho_nesw: int,
+        played_by_seat: list[int],
+        opening_lead_cb: int,
+        cb_strain: int,
+        auction: list[str],
+        vuln: list[bool],
+        models: Any,
+        sampler: Any,
+    ) -> np.ndarray | None:
+        """Score each world's initial LHO hand against the actual opening lead using BEN's lead NN."""
+        if not worlds or not auction or sampler is None or not hasattr(sampler, "get_opening_lead_scores_nn"):
+            return None
+        if getattr(models, "binfo_model", None) is None:
+            return None
+        lead_model = getattr(models, "lead_nt_model", None) if cb_strain == K_NT else getattr(models, "lead_suit_model", None)
+        if lead_model is None or binary.calculate_step_bidding_info(auction) <= 0:
+            return None
+        n_cards_play = int(getattr(models, "n_cards_play", 32))
+        init_masks = [w[lho_nesw] | played_by_seat[lho_nesw] for w in worlds]
+        lho_hands = _masks_to_ben_hands(init_masks, n_cards_play)
+        lead52 = cb_card_to_ben(opening_lead_cb)
+        lead_c = deck52.card52to32(lead52) if n_cards_play == 32 else lead52
+        scores = sampler.get_opening_lead_scores_nn(auction, vuln, models, lho_hands, lead_c)
+        return np.asarray(scores, dtype=np.float64)
+
     @staticmethod
     def _weigh_auction_ll(cfg: CardbotConfig, ll_partner: np.ndarray, ll_opp: np.ndarray) -> np.ndarray:
         """auc_weight on partner's bids, auc_weight_opponents (default: auc_weight) on the opponents' bids."""
@@ -428,6 +464,59 @@ class CardbotEngine:
             fast_state = fast_state.copy()
             fast_state[K_BIDINFO] = 0.0
         return fast_state, belief_state
+
+    @staticmethod
+    def _fourth_hand_penalties(
+        *,
+        history: list[tuple[int, int, int, int]],
+        cb_strain: int,
+        declarer_nesw: int,
+        hidden_seats: list[int],
+        m_raw: np.ndarray,
+    ) -> dict[tuple[int, int], float]:
+        """Return {(card_cb, hidden_slot): eps} for unplayed higher cards 4th hand failed to play when losing."""
+        if len(hidden_seats) < 2 or len(history) < 4:
+            return {}
+        slot_of = {s: k for k, s in enumerate(hidden_seats)}
+        n_hid = len(hidden_seats)
+        penalties: dict[tuple[int, int], float] = {}
+
+        for t in range(len(history) // 4):
+            tr = history[4 * t : 4 * t + 4]
+            seat4, c4, _pos4, led_su = tr[3]
+            slot4 = slot_of.get(seat4)
+            if slot4 is None or (c4 // 13) != led_su:
+                continue
+            tr_cards = [x[1] for x in tr]
+            wi = trick_winner_idx(tr_cards, cb_strain)
+            win_seat, wc = tr[wi][0], tr_cards[wi]
+            if (wc // 13) != led_su or (win_seat & 1) == (seat4 & 1):
+                continue
+
+            wc_rk = wc % 13
+            seat4_is_def = (seat4 & 1) != (declarer_nesw & 1)
+            if cb_strain == K_NT:
+                if seat4_is_def and wc_rk >= 9:
+                    eps = 0.06
+                else:
+                    continue
+            else:
+                is_trump_suit = led_su == cb_strain
+                if seat4_is_def:
+                    eps = 0.05 if is_trump_suit else 0.03
+                elif (not is_trump_suit) and wc_rk >= 9:
+                    eps = 0.05
+                else:
+                    continue
+
+            for rk in range(wc_rk + 1, 13):
+                hi = led_su * 13 + rk
+                if m_raw[hi, slot4] > 0.0 and int((m_raw[hi, :n_hid] > 0.0).sum()) >= 2:
+                    prev = penalties.get((hi, slot4))
+                    if prev is None or eps < prev:
+                        penalties[(hi, slot4)] = eps
+
+        return penalties
 
     def _choose_card(self, *, contract: str, is_decl_vuln: bool, seat_nesw: int, sample_hands_for_review: int = 20, **kwargs: Any) -> CardResp:
         """Cardbot's own pick: its expected raw score per card blended with FastPolicy (no IMP/MP)."""
@@ -654,6 +743,23 @@ class CardbotEngine:
             for c in range(K_CARDS):
                 belief_probs_cb[c] = probs_canon[canon_card(c, cb_strain)]
 
+        fourth_penalties: dict[tuple[int, int], float] = {}
+        if self.cfg.fourth_hand_logic and belief_probs_cb is not None and m_raw is not None and n_plies >= 4:
+            fourth_penalties = self._fourth_hand_penalties(
+                history=history,
+                cb_strain=cb_strain,
+                declarer_nesw=declarer_nesw,
+                hidden_seats=hsamp.hidden_seats,
+                m_raw=m_raw,
+            )
+            if fourth_penalties:
+                belief_probs_cb = belief_probs_cb.copy()
+                for (hi, slot4), eps in fourth_penalties.items():
+                    belief_probs_cb[hi, slot4] *= eps
+                    row_sum = float(belief_probs_cb[hi, : hsamp.n_hidden].sum())
+                    if row_sum > 0.0:
+                        belief_probs_cb[hi, : hsamp.n_hidden] /= row_sum
+
         if 0.0 < total_worlds <= float(n_draw):
             worlds = hsamp.enumerate(n_draw)
             enumerated = bool(worlds)
@@ -725,6 +831,41 @@ class CardbotEngine:
                         hm ^= lsb
                 bel_ll[wi] = acc
             ll_tot = ll_tot + self.cfg.belief_weight * bel_ll
+
+        if fourth_penalties:
+            extra_w = (1.0 - self.cfg.belief_weight) if enumerated else 0.75
+            if extra_w > 0.0:
+                pen_items = [
+                    (hsamp.hidden_seats[slot4], hi, extra_w * float(np.log(eps)))
+                    for (hi, slot4), eps in fourth_penalties.items()
+                ]
+                pen_ll = np.zeros(len(worlds), dtype=np.float64)
+                for wi, h in enumerate(worlds):
+                    acc = 0.0
+                    for seat4, hi, lp in pen_items:
+                        if (h[seat4] >> hi) & 1:
+                            acc += lp
+                    pen_ll[wi] = acc
+                ll_tot = ll_tot + pen_ll
+
+        # 4a-lead. LHO's opening lead. cardbot_play_check skips trick 0 (and validate_play_until_now
+        # sets trick 0 scores to 1 assuming BEN's sampler validated the lead), so score LHO's initial
+        # hand against the actual opening lead whenever LHO is hidden.
+        lho_nesw = (declarer_nesw + 1) & 3
+        if self.cfg.lead_weight > 0.0 and n_plies >= 1 and lho_nesw in hsamp.hidden_seats and history[0][0] == lho_nesw:
+            lead_scores = self._score_worlds_opening_lead(
+                worlds=worlds,
+                lho_nesw=lho_nesw,
+                played_by_seat=played_by_seat,
+                opening_lead_cb=history[0][1],
+                cb_strain=cb_strain,
+                auction=auction,
+                vuln=vuln,
+                models=models,
+                sampler=sampler,
+            )
+            if lead_scores is not None:
+                ll_tot = ll_tot + self.cfg.lead_weight * np.log(np.maximum(lead_scores, self.cfg.lead_floor))
 
         # 4b. The cards already played. Neither the auction nor the BeliefNet rules out a world in
         # which a defender ducked the king holding the ace; BEN's card play models do.

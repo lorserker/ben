@@ -372,6 +372,137 @@ def test_fast_scores_nn_max_pool() -> None:
         pass
 
 
+def test_fourth_hand_penalties() -> None:
+    from cardbot.encoder import K_NT
+    from cardbot.engine import CardbotEngine
+
+    # Cardbot card codes: suit (0=C, 1=D, 2=H, 3=S) * 13 + rank (0=2..12=A).
+    def cb(su: int, rk: int) -> int:
+        return su * 13 + rk
+
+    m_raw = np.zeros((52, 3), dtype=np.float32)
+    ace_c = cb(0, 12)  # CA
+    king_c = cb(0, 11)  # CK
+    queen_c = cb(0, 10)  # CQ
+    ten_c = cb(0, 8)  # CT
+    # Both hidden slots (0 and 1 -> e.g. seats 1=E, 3=W when N/S known) can hold CA & CQ
+    m_raw[ace_c, 0] = 0.5
+    m_raw[ace_c, 1] = 0.5
+    m_raw[queen_c, 0] = 0.5
+    m_raw[queen_c, 1] = 0.5
+
+    # Dummy(N=0) leads C3, RHO(E=1) plays C4, Decl(S=2) wins with CK, LHO(W=3) follows with C2.
+    # declarer=2 (S), hidden_seats=[1, 3] (E, W) -> both defenders; slot4 = slot of W(3) = 1.
+    hist_def4_k = [(0, cb(0, 1), 0, 0), (1, cb(0, 2), 1, 0), (2, king_c, 2, 0), (3, cb(0, 0), 3, 0)]
+
+    # 1. Defender 4th hand loses to K in Suit side suit (hearts trump=2, clubs led=0) -> CA penalized 0.03
+    p1 = CardbotEngine._fourth_hand_penalties(
+        history=hist_def4_k, cb_strain=2, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_raw
+    )
+    assert p1 == {(ace_c, 1): 0.03}, f"expected side-suit def4 penalty 0.03, got {p1}"
+
+    # 2. Defender 4th hand loses to K in Suit trump (clubs trump=0, clubs led=0) -> CA penalized 0.05
+    p2 = CardbotEngine._fourth_hand_penalties(
+        history=hist_def4_k, cb_strain=0, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_raw
+    )
+    assert p2 == {(ace_c, 1): 0.05}, f"expected trump def4 penalty 0.05, got {p2}"
+
+    # 3. Defender 4th hand loses to K in NT -> 0.06; loses to CT (spot <=T) in NT -> no penalty
+    p3 = CardbotEngine._fourth_hand_penalties(
+        history=hist_def4_k, cb_strain=K_NT, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_raw
+    )
+    assert p3 == {(ace_c, 1): 0.06}, f"expected NT def4 penalty 0.06, got {p3}"
+
+    hist_def4_t = [(0, cb(0, 1), 0, 0), (1, cb(0, 2), 1, 0), (2, ten_c, 2, 0), (3, cb(0, 0), 3, 0)]
+    assert CardbotEngine._fourth_hand_penalties(
+        history=hist_def4_t, cb_strain=K_NT, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_raw
+    ) == {}
+
+    # 4. Declarer 4th hand loses: declarer=0(N), observer defender=1(E), hidden_seats=[0, 3](N, W).
+    # Trick: E(1) leads C3, S(2) C4, W(3) CK, N(0) C2 -> slot4 = 0 (N).
+    hist_decl4_k = [(1, cb(0, 1), 0, 0), (2, cb(0, 2), 1, 0), (3, king_c, 2, 0), (0, cb(0, 0), 3, 0)]
+    assert CardbotEngine._fourth_hand_penalties(
+        history=hist_decl4_k, cb_strain=K_NT, declarer_nesw=0, hidden_seats=[0, 3], m_raw=m_raw
+    ) == {}
+    p4 = CardbotEngine._fourth_hand_penalties(
+        history=hist_decl4_k, cb_strain=2, declarer_nesw=0, hidden_seats=[0, 3], m_raw=m_raw
+    )
+    assert p4 == {(ace_c, 0): 0.05}, f"expected decl4 side-suit JQK penalty 0.05, got {p4}"
+
+    # 5. Guards: ruffed trick, partner won, forced (only 1 hidden seat can hold CA) -> {}
+    hist_ruff = [(0, cb(0, 1), 0, 0), (1, cb(0, 2), 1, 0), (2, cb(2, 0), 2, 0), (3, cb(0, 0), 3, 0)]
+    assert CardbotEngine._fourth_hand_penalties(
+        history=hist_ruff, cb_strain=2, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_raw
+    ) == {}
+    # Lead by E(1) CK, S(2) C4, N(0) C3, W(3) C2 -> E(1) won, partner of W(3)!
+    hist_pwon = [(1, king_c, 0, 0), (2, cb(0, 2), 1, 0), (0, cb(0, 1), 2, 0), (3, cb(0, 0), 3, 0)]
+    assert CardbotEngine._fourth_hand_penalties(
+        history=hist_pwon, cb_strain=2, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_raw
+    ) == {}
+    m_forced = m_raw.copy()
+    m_forced[ace_c, 0] = 0.0
+    m_forced[ace_c, 1] = 1.0
+    assert CardbotEngine._fourth_hand_penalties(
+        history=hist_def4_k, cb_strain=2, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_forced
+    ) == {}
+
+
+def test_score_worlds_opening_lead() -> None:
+    from types import SimpleNamespace
+    import deck52
+    from cardbot.encoder import K_NT, cb_card_to_ben
+    from cardbot.engine import CardbotConfig, CardbotEngine
+
+    eng = object.__new__(CardbotEngine)
+    eng.cfg = CardbotConfig()
+    worlds = [[(1 << 13) - 1, ((1 << 13) - 1) << 13, ((1 << 13) - 1) << 26, ((1 << 13) - 1) << 39]]
+    played_by = [0, 0, 0, 0]
+    lead_cb = 12  # CA -> BEN S/C mapping handled by cb_card_to_ben
+    captured = {}
+
+    class _StubSampler:
+        def get_opening_lead_scores_nn(self, auction, vuln, models, handsamples, opening_lead_card):
+            captured["shape"] = handsamples.shape
+            captured["sum0"] = float(handsamples[0].sum())
+            captured["lead_c"] = opening_lead_card
+            return np.full(len(handsamples), 0.25, dtype=np.float32)
+
+    models_ok = SimpleNamespace(
+        binfo_model=object(),
+        lead_suit_model=object(),
+        lead_nt_model=object(),
+        n_cards_play=32,
+    )
+    sc = eng._score_worlds_opening_lead(
+        worlds=worlds,
+        lho_nesw=1,
+        played_by_seat=played_by,
+        opening_lead_cb=lead_cb,
+        cb_strain=2,
+        auction=["1H", "Pass", "2H", "Pass", "4H", "Pass", "Pass", "Pass"],
+        vuln=[False, False],
+        models=models_ok,
+        sampler=_StubSampler(),
+    )
+    assert sc is not None and sc.shape == (1,) and abs(float(sc[0]) - 0.25) < 1e-6
+    assert captured["shape"] == (1, 32)
+    assert abs(captured["sum0"] - 13.0) < 1e-6
+    assert captured["lead_c"] == deck52.card52to32(cb_card_to_ben(lead_cb))
+
+    # Graceful None return when sampler or lead model is absent (e.g. cardbot_api.py)
+    assert eng._score_worlds_opening_lead(
+        worlds=worlds, lho_nesw=1, played_by_seat=played_by, opening_lead_cb=lead_cb,
+        cb_strain=2, auction=["1H", "Pass", "Pass", "Pass"], vuln=[False, False],
+        models=models_ok, sampler=None,
+    ) is None
+    models_no_lead = SimpleNamespace(binfo_model=object(), lead_suit_model=None, lead_nt_model=None, n_cards_play=32)
+    assert eng._score_worlds_opening_lead(
+        worlds=worlds, lho_nesw=1, played_by_seat=played_by, opening_lead_cb=lead_cb,
+        cb_strain=K_NT, auction=["1NT", "Pass", "Pass", "Pass"], vuln=[False, False],
+        models=models_no_lead, sampler=_StubSampler(),
+    ) is None
+
+
 if __name__ == "__main__":
     test_card_and_suit_roundtrip()
     test_trick_winner()
@@ -381,6 +512,8 @@ if __name__ == "__main__":
     test_cardbot_role()
     test_fast_scores_nn()
     test_fast_scores_nn_max_pool()
+    test_fourth_hand_penalties()
+    test_score_worlds_opening_lead()
     test_auction_ll_opponent_weight()
     test_mask_bidinfo_states()
     test_select_lead_card_in_suit()
