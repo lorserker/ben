@@ -47,8 +47,8 @@ robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Contract*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Trick*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" SD_*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" RPDD_*
-rem cardbot (config\BENCB.conf): the v2.0 ONNX models
-robocopy ..\models\onnx "BENAPI\models\onnx" cardbot_v2_*
+rem cardbot (config\BENCB.conf): the v3.0 ONNX models
+robocopy ..\models\onnx "BENAPI\models\onnx" cardbot_v3_*
 robocopy dist\gameapi "BENAPI" /E
 robocopy ..\src\nn "BENAPI\nn" *tf2.py* keras_compat.py
 robocopy ..\bin "BENAPI\bin" /E

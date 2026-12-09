@@ -80,8 +80,8 @@ robocopy ..\models\TF2Models "BBA\models\TF2Models" /E SD_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E RPDD_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Contract*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Trick*
-rem cardbot (config\BENCB.conf): the v2.0 ONNX models
-robocopy ..\models\onnx "BBA\models\onnx" cardbot_v2_*
+rem cardbot (config\BENCB.conf): the v3.0 ONNX models
+robocopy ..\models\onnx "BBA\models\onnx" cardbot_v3_*
 robocopy dist\TMCGUI "BBA" /E
 robocopy dist\table_manager_client "BBA" /E
 robocopy dist\table_manager_client\_internal\bin "BBA\bin" /E

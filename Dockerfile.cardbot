@@ -24,9 +24,9 @@ ADD src/ddsolver /app/ddsolver/
 COPY src/nn/__init__.py src/nn/timing.py src/nn/onnx_config.py src/nn/bidder_onnx.py src/nn/bid_info_onnx.py /app/nn/
 COPY src/config/cardbot_api.conf /app/config/
 
-# Networks: cardbot v2 and BEN-21GF's bidder and bidding info, all ONNX
-COPY models/onnx/cardbot_v2_fast_suit.onnx models/onnx/cardbot_v2_fast_nt.onnx \
-     models/onnx/cardbot_v2_belief_suit.onnx models/onnx/cardbot_v2_belief_nt.onnx \
+# Networks: cardbot v3 and BEN-21GF's bidder and bidding info, all ONNX
+COPY models/onnx/cardbot_v3_fast_suit.onnx models/onnx/cardbot_v3_fast_nt.onnx \
+     models/onnx/cardbot_v3_belief_suit.onnx models/onnx/cardbot_v3_belief_nt.onnx \
      models/onnx/BEN-21GF-8744_2026-11-11-E30.onnx models/onnx/BEN-21GF-8744-Info_2026-11-11-E30.onnx \
      /app/models/onnx/
 

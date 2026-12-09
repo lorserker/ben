@@ -63,10 +63,10 @@ def _cb_to_ben_lut(n_cards: int) -> np.ndarray:
 
 @dataclass
 class CardbotConfig:
-    fast_suit: str = "models/onnx/cardbot_v2_fast_suit.onnx"
-    fast_nt: str = "models/onnx/cardbot_v2_fast_nt.onnx"
-    belief_suit: str = "models/onnx/cardbot_v2_belief_suit.onnx"
-    belief_nt: str = "models/onnx/cardbot_v2_belief_nt.onnx"
+    fast_suit: str = "models/onnx/cardbot_v3_fast_suit.onnx"
+    fast_nt: str = "models/onnx/cardbot_v3_fast_nt.onnx"
+    belief_suit: str = "models/onnx/cardbot_v3_belief_suit.onnx"
+    belief_nt: str = "models/onnx/cardbot_v3_belief_nt.onnx"
     worlds: int = 200
     pool: int = 6
     # Optional opening-lead (ply == 0) overrides (0 = reuse pool; 0.0 = skip 3-seat BeliefNet bdraw).
@@ -223,7 +223,7 @@ class CardbotEngine:
             if not os.path.exists(full):
                 raise FileNotFoundError(
                     f"Cardbot ONNX model not found: {full}\n"
-                    "The cardbot models ship in models/onnx/ as cardbot_v2_*.onnx (v2.0) and cardbot_*.onnx (v1.0); check the [cardbot] paths in the config"
+                    "The cardbot models ship in models/onnx/ as cardbot_v3_*.onnx (v3.0), cardbot_v2_*.onnx (v2.0) and cardbot_*.onnx (v1.0); check the [cardbot] paths in the config"
                 )
             return ort.InferenceSession(full, sess_options=sess_opts, providers=["CPUExecutionProvider"])
 
