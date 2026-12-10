@@ -505,6 +505,132 @@ def test_score_worlds_opening_lead() -> None:
     ) is None
 
 
+def test_cardbot_play_reward_threshold_override() -> None:
+    from configparser import ConfigParser
+    import types
+    from types import SimpleNamespace
+
+    # 1. Verify shipped configs keep [cardplay] at 0.8 and override [cardbot] where intended
+    cfg_dir = SRC_DIR / "config"
+    for name, expected_cb in (
+        ("BENCB.conf", -1.0),
+        ("default_api.conf", -1.0),
+        ("cardbot-alone-onnx.conf", -1.0),
+        ("cardbot-blend-onnx.conf", None),
+    ):
+        cp = ConfigParser()
+        assert cp.read(cfg_dir / name), f"failed to read {name}"
+        assert cp.getfloat("cardplay", "play_reward_threshold_NN") == 0.8, name
+        got_cb = (
+            cp.getfloat("cardbot", "play_reward_threshold_NN")
+            if cp.has_option("cardbot", "play_reward_threshold_NN") else None
+        )
+        assert got_cb == expected_cb, f"{name}: expected [cardbot] threshold {expected_cb}, got {got_cb}"
+
+    # 2. Verify CardPlayer applies [cardbot] override only when cardbot picks the card,
+    #    and falls back to [cardplay] play_reward_threshold_NN when unset (None).
+    for mod in ("tensorflow", "colorama", "scipy", "scipy.stats"):
+        if mod not in sys.modules:
+            try:
+                __import__(mod)
+            except ImportError:
+                m = types.ModuleType(mod)
+                if mod == "colorama":
+                    m.Fore = m.Back = m.Style = SimpleNamespace(__getattr__=lambda _: "")
+                    m.init = lambda *a, **k: None
+                sys.modules[mod] = m
+
+    import deck52
+    from botcardplayer import CardPlayer
+
+    # Two cards: AS (0) has higher DD score (1.0) and low NN score (0.1);
+    # AH (13) has lower DD score (0.0) and high NN score (0.9).
+    # With threshold=0.8 and IMP factor=2, AH gets +1.8 -> 1.8 > 1.0 (AH wins).
+    # With threshold=-1 or 0.0, no bonus is added -> AS wins (1.0 > 0.0).
+    c_dd = 0     # AS
+    c_nn = 13    # AH
+    card_dd = {
+        c_dd: (9.0, 1.0, 0.9, "dd"),
+        c_nn: (9.0, 0.0, 0.9, "dd"),
+    }
+    nn_scores = np.zeros(32, dtype=np.float32)
+    nn_scores[deck52.card52to32(c_dd)] = 0.1
+    nn_scores[deck52.card52to32(c_nn)] = 0.9
+
+    def make_player(ben_thresh: float, cb_thresh):
+        class _StubCardbot:
+            def evaluate_play(self, player, cur, tricks, play_check=None):
+                return SimpleNamespace(fallback=None, dd_solved=None, weights=None, quality=1.0)
+            def fast_scores_nn(self, ev, n_cards):
+                return nn_scores
+            def review_samples(self, ev, n):
+                return []
+
+        p = object.__new__(CardPlayer)
+        p.models = SimpleNamespace(
+            n_cards_play=32,
+            pimc_trust_NN=0.0,
+            play_reward_threshold_NN=ben_thresh,
+            cardbot_play_reward_threshold_NN=cb_thresh,
+            play_reward_threshold_NN_factor_IMP=2.0,
+            play_reward_threshold_NN_factor_MP=5.0,
+            matchpoint=False,
+            use_real_imp_or_mp=True,
+            pimc_ben_dd_declaring=False,
+            pimc_ben_dd_defending=False,
+            use_suit_adjust=False,
+            draw_trump_reward=0.0,
+            draw_trump_penalty=0.0,
+            cardbot=_StubCardbot(),
+            cardbot_weight=0.5,
+            force_suitc=False,
+            use_suitc=False,
+        )
+        p.player_i = 3
+        p.strain_i = 0  # NT
+        p.contract = "3NS"
+        p.hand_str = "A2.A2.32.5432"
+        p.public_hand_str = "K3.K3.54.9876"
+        p.missing_cards = np.zeros(4, dtype=int)
+        p.sample_hands_for_review = 0
+        p.verbose = False
+        p.get_random_generator = lambda: np.random.default_rng(0)
+        p.calculate_trump_adjust = lambda *a, **k: [0, 0, 0, 0]
+        p.calculate_suit_adjust_for_nt = lambda *a, **k: [0, 0, 0, 0]
+        p.cardbot_play_check = lambda *a, **k: None
+        p.score_dd_solved = lambda *a, **k: (card_dd, ([], 0))
+        return p
+
+    # Shared models: [cardplay]=0.8, [cardbot]=-1 -> BEN gets bonus (AH), cardbot disables bonus (AS)
+    p = make_player(ben_thresh=0.8, cb_thresh=-1.0)
+    ben_resp = p.pick_card_after_pimc_eval(
+        0, 0, [], [], None, card_dd, None, 1.0, [], "Lead", p.missing_cards, ([], 0), None, nn_scores
+    )
+    assert ben_resp.card.code() == c_nn, f"stock BEN should apply 0.8 bonus and pick AH, got {ben_resp.card}"
+
+    cb_resp = p.play_card_cardbot("alone", 0, 0, [], [], None, 1.0, None, None, "Lead")
+    assert cb_resp.card.code() == c_dd, f"cardbot with -1 override should skip bonus and pick AS, got {cb_resp.card}"
+
+    # Fallback: [cardbot] unset (None) inherits [cardplay]=0.8 -> cardbot applies bonus (AH)
+    p_fallback = make_player(ben_thresh=0.8, cb_thresh=None)
+    cb_fb = p_fallback.play_card_cardbot("alone", 0, 0, [], [], None, 1.0, None, None, "Lead")
+    assert cb_fb.card.code() == c_nn, f"cardbot with None override should inherit 0.8, got {cb_fb.card}"
+
+    # Edge case: [cardbot]=0.0 must disable bonus rather than falling back to [cardplay]=0.8
+    p_zero = make_player(ben_thresh=0.8, cb_thresh=0.0)
+    cb_zero = p_zero.play_card_cardbot("alone", 0, 0, [], [], None, 1.0, None, None, "Lead")
+    assert cb_zero.card.code() == c_dd, f"cardbot with 0.0 override should disable bonus, got {cb_zero.card}"
+
+    # Symmetric case: [cardplay]=-1, [cardbot]=0.5 -> BEN skips bonus (AS), cardbot applies bonus (AH)
+    p_sym = make_player(ben_thresh=-1.0, cb_thresh=0.5)
+    ben_sym = p_sym.pick_card_after_pimc_eval(
+        0, 0, [], [], None, card_dd, None, 1.0, [], "Lead", p_sym.missing_cards, ([], 0), None, nn_scores
+    )
+    cb_sym = p_sym.play_card_cardbot("alone", 0, 0, [], [], None, 1.0, None, None, "Lead")
+    assert ben_sym.card.code() == c_dd
+    assert cb_sym.card.code() == c_nn
+
+
 if __name__ == "__main__":
     test_card_and_suit_roundtrip()
     test_trick_winner()
@@ -516,6 +642,7 @@ if __name__ == "__main__":
     test_fast_scores_nn_max_pool()
     test_fourth_hand_penalties()
     test_score_worlds_opening_lead()
+    test_cardbot_play_reward_threshold_override()
     test_auction_ll_opponent_weight()
     test_mask_bidinfo_states()
     test_select_lead_card_in_suit()

@@ -665,6 +665,11 @@ class Models:
         models.cardbot_ben_dd_defending = conf.getboolean('cardbot', 'cardbot_ben_dd_defending', fallback=False)
         models.cardbot_weight = conf.getfloat('cardbot', 'cardbot_weight', fallback=0.5)
         models.cardbot_lead_carding = conf.getboolean('cardbot', 'cardbot_lead_carding', fallback=True)
+        # Override [cardplay] play_reward_threshold_NN when cardbot picks the card (None = inherit [cardplay])
+        models.cardbot_play_reward_threshold_NN = (
+            conf.getfloat('cardbot', 'play_reward_threshold_NN')
+            if conf.has_option('cardbot', 'play_reward_threshold_NN') else None
+        )
         if models.cardbot_own_pick and (models.cardbot_ben_dd_declaring or models.cardbot_ben_dd_defending):
             raise ValueError("[cardbot] cardbot_own_pick cannot be blended with BEN's DD: set cardbot_ben_dd_declaring/defending = False")
         # The play engine BENCB (the API's playEngine) is cardbot on the sides switched on above.
