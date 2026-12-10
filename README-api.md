@@ -113,8 +113,8 @@ Returns the systems and cardings a request may name, and what the server plays w
 ```json
 {
   "name": "BEN 21GF",
-  "engine": "BEN", "version": "0.9.0.7",
-  "default_model": "BEN 0.9.0.7 BEN-21GF",
+  "engine": "BEN", "version": "0.9.0.8",
+  "default_model": "BEN 0.9.0.8 BEN-21GF",
   "cc": true, "carding": true,
   "playsSystems": ["BEN-21GF", "GIB-BBO", "SAYC"],
   "readsSystems": ["BEN-21GF", "GIB-BBO", "SAYC", "Brill", "GIB-21GF", "MortyAI", "Jethro", "Tenace",
@@ -143,7 +143,7 @@ A server started with `--config config/BENCB.conf` plays `BENCB` by default: GIB
 
 `default_model` is the `model` that `/bid`, `/lead` and `/play` answers carry: the play engine, BEN's
 version and the system played, each the request's choice or else the default
-(`BENCB 0.9.0.7 GIB-BBO` for `playEngine=BENCB&ourSystem=21GF-GIB`). `cc`, `carding` and `samples` say that the requests below are served.
+(`BENCB 0.9.0.8 GIB-BBO` for `playEngine=BENCB&ourSystem=21GF-GIB`). `cc`, `carding` and `samples` say that the requests below are served.
 
 **The session (`preferred`).** A caller may name the session it is about to play:
 `/?eventType=daily|match&event=...&partner=...&opponents=...`. The answer is then the same, plus
@@ -353,7 +353,7 @@ sampler (as `/play` would roll out) for play. Nothing is played.
 {
   "position": "bid", "seat": "N", "requested": 20, "count": 20,
   "samples": [ { "deal": "N:AKQ5.KJ4.A73.K82 T98x.Q7x.Jxx.QJx ...", "weight": 0.97 } ],
-  "model": "BEN 0.9.0.7 BEN-21GF"
+  "model": "BEN 0.9.0.8 BEN-21GF"
 }
 ```
 

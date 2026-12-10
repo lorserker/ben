@@ -39,7 +39,7 @@ from nn.bidder_onnx import Bidder
 from objects import Card, CardResp, CandidateCard
 
 # Keep in step with gameapi.py
-version = '0.9.0.7'
+version = '0.9.0.8'
 
 here = os.path.dirname(os.path.abspath(__file__))
 # models/ and bin/ are beside src/ in the repository, beside this file in the image (/app)

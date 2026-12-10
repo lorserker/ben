@@ -39,7 +39,7 @@ From frigoow ([bridge-bot](https://github.com/frigoow/bridge-bot), Apache-2.0):
   `GET /` lists `playEngines`, and `[cardbot] cardbot_default = False` loads
   cardbot without making it the default.
 - **Every `/bid`, `/lead` and `/play` answer carries `model`**: the engine,
-  the version and the system played, e.g. `BEN 0.9.0.7 BEN-21GF`. `GET /`
+  the version and the system played, e.g. `BEN 0.9.0.8 BEN-21GF`. `GET /`
   reports `default_model`.
 - **`GET /cc?system=<name>`** returns the BBA convention card of a system BEN
   plays, and **`GET /carding?carding=<name>`** its leads and signals as JSON,
