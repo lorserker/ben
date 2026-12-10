@@ -147,14 +147,35 @@ anywhere else, point `DDS3_PATH` at it. Without it you get KEY only. Other optio
 
 ## A first result
 
-Both robots were asked through the Seat Robot API on 10 December 2026, with no settings changed:
+The robots were asked through the Seat Robot API on 10 December 2026, with no settings changed:
 
 | Robot | Declarer play (127) | Defence (127) |
 |---|---|---|
 | Brill | 92 | 78 |
 | BEN | 87 | 77 |
+| BEN with cardbot | 95 | 79 |
 
-The two are close, but they do not miss the same problems. BEN finds 26 positions that Brill
+"BEN with cardbot" is the same BEN server, asked with `playEngine=BENCB`
+(`EXTRA_Q="playEngine=BENCB"`), so that cardbot chooses every card. Against BEN's own card play it
+finds 12 declarer positions that BEN misses and misses 4 that BEN finds. In defence the numbers are
+7 and 5. It also gives up the goal double dummy less often as declarer: in 7 positions against
+BEN's 12.
+
+With `--playout`, each engine also played the hand out from each problem's first decision point
+against double-dummy opponents. The tool counts only problems where the goal could still be
+reached double dummy: 92 as declarer and 93 in defence.
+
+| Robot | Declarer play (92) | Defence (93) |
+|---|---|---|
+| BEN | 51 | 58 |
+| BEN with cardbot | 60 | 57 |
+
+Cardbot's gain as declarer holds up when the hand is played out: it brings home 19 contracts that
+BEN fails in, and BEN brings home 10 that cardbot fails in. In defence the two are level, at 8
+and 9. Finding Kantar's card is not the same as defeating the contract: in 11 defence positions
+cardbot found Kantar's card and still let the contract make, where BEN did that in 7.
+
+Brill and BEN are close, but they do not miss the same problems. BEN finds 26 positions that Brill
 misses, and Brill finds 32 that BEN misses. 58 positions beat both robots: 22 as declarer and 36 in
 defence.
 
