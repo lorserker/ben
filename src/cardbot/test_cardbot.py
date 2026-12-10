@@ -298,13 +298,351 @@ def test_rich_encoder_shapes_and_auction() -> None:
     assert hi[4, 77] == 1.0            # redouble token
 
 
+def test_sampler_3seat_weighted_draw() -> None:
+    import time
+
+    own = (1 << 13) - 1  # observer holds all 13 clubs
+    unseen = ((1 << 52) - 1) ^ own
+    samp = HiddenSampler(
+        observer=0,
+        declarer=3,
+        dummy_visible=False,
+        known_masks={0: own},
+        played_mask=0,
+        hand_counts=[13, 13, 13, 13],
+        void_suits=[0, 0, 0, 0],
+    )
+    assert samp.hidden_seats == [1, 2, 3]
+
+    rng = np.random.default_rng(123)
+    w = np.ones((52, 3), dtype=np.float64)
+    w[13] = [20.0, 1.0, 1.0]  # favor hidden slot 0 (seat 1)
+    w[14] = [1.0, 20.0, 1.0]  # favor hidden slot 1 (seat 2)
+    w[15] = [1.0, 1.0, 20.0]  # favor hidden slot 2 (seat 3)
+
+    _ = samp.sample_batch(32, rng, card_weights=w)  # warm up NumPy allocators
+    t0 = time.perf_counter()
+    batch = samp.sample_batch(4000, rng, card_weights=w)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert elapsed_ms < 50.0, f"3-seat weighted sample_batch(4000) took {elapsed_ms:.1f} ms (>= 50 ms)"
+    assert len(batch) == 4000
+
+    hits = [0, 0, 0]
+    for h in batch:
+        assert h[0] == own
+        assert h[1].bit_count() == 13 and h[2].bit_count() == 13 and h[3].bit_count() == 13
+        assert (h[1] & h[2]) == 0 and (h[1] & h[3]) == 0 and (h[2] & h[3]) == 0
+        assert (h[1] | h[2] | h[3]) == unseen
+        hits[0] += (h[1] >> 13) & 1
+        hits[1] += (h[2] >> 14) & 1
+        hits[2] += (h[3] >> 15) & 1
+    for k in range(3):
+        assert hits[k] > 3000, f"slot {k} hits={hits[k]}/4000 did not shift strongly toward card_weights"
+
+    # Invalid negative weights cleanly fall back to valid uniform 3-seat deals
+    bad_w = np.full((52, 3), -1.0, dtype=np.float64)
+    fb = samp.sample_batch(16, rng, card_weights=bad_w)
+    assert len(fb) == 16
+    for h in fb:
+        assert h[1].bit_count() == 13 and h[2].bit_count() == 13 and h[3].bit_count() == 13
+        assert (h[1] | h[2] | h[3]) == unseen
+
+
+def test_fast_scores_nn_max_pool() -> None:
+    from types import SimpleNamespace
+    import deck52
+    from cardbot.engine import CardbotConfig, CardbotEngine
+    from cardbot.encoder import ben_card_to_cb
+
+    ev = SimpleNamespace(
+        legal_cb=[ben_card_to_cb(0), ben_card_to_cb(11), ben_card_to_cb(12)],
+        fast_probs=np.array([0.6, 0.25, 0.15], dtype=np.float32),
+    )
+    s_max = CardbotEngine.fast_scores_nn(SimpleNamespace(cfg=CardbotConfig(pip_pool="max")), ev, 32)
+    assert abs(float(s_max[deck52.card52to32(0)]) - 0.6) < 1e-6
+    assert abs(float(s_max[deck52.card52to32(11)]) - 0.25) < 1e-6
+
+    s_sum = CardbotEngine.fast_scores_nn(SimpleNamespace(cfg=CardbotConfig(pip_pool="sum")), ev, 32)
+    assert abs(float(s_sum[deck52.card52to32(11)]) - 0.40) < 1e-6
+
+    try:
+        CardbotEngine(CardbotConfig(pip_pool="invalid"))
+        assert False, "expected ValueError for invalid pip_pool"
+    except ValueError:
+        pass
+
+
+def test_fourth_hand_penalties() -> None:
+    from cardbot.encoder import K_NT
+    from cardbot.engine import CardbotEngine
+
+    # Cardbot card codes: suit (0=C, 1=D, 2=H, 3=S) * 13 + rank (0=2..12=A).
+    def cb(su: int, rk: int) -> int:
+        return su * 13 + rk
+
+    m_raw = np.zeros((52, 3), dtype=np.float32)
+    ace_c = cb(0, 12)  # CA
+    king_c = cb(0, 11)  # CK
+    queen_c = cb(0, 10)  # CQ
+    ten_c = cb(0, 8)  # CT
+    # Both hidden slots (0 and 1 -> e.g. seats 1=E, 3=W when N/S known) can hold CA & CQ
+    m_raw[ace_c, 0] = 0.5
+    m_raw[ace_c, 1] = 0.5
+    m_raw[queen_c, 0] = 0.5
+    m_raw[queen_c, 1] = 0.5
+
+    # Dummy(N=0) leads C3, RHO(E=1) plays C4, Decl(S=2) wins with CK, LHO(W=3) follows with C2.
+    # declarer=2 (S), hidden_seats=[1, 3] (E, W) -> both defenders; slot4 = slot of W(3) = 1.
+    hist_def4_k = [(0, cb(0, 1), 0, 0), (1, cb(0, 2), 1, 0), (2, king_c, 2, 0), (3, cb(0, 0), 3, 0)]
+
+    # 1. Defender 4th hand loses to K in Suit side suit (hearts trump=2, clubs led=0) -> CA penalized 0.03
+    p1 = CardbotEngine._fourth_hand_penalties(
+        history=hist_def4_k, cb_strain=2, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_raw
+    )
+    assert p1 == {(ace_c, 1): 0.03}, f"expected side-suit def4 penalty 0.03, got {p1}"
+
+    # 2. Defender 4th hand loses to K in Suit trump (clubs trump=0, clubs led=0) -> CA penalized 0.05
+    p2 = CardbotEngine._fourth_hand_penalties(
+        history=hist_def4_k, cb_strain=0, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_raw
+    )
+    assert p2 == {(ace_c, 1): 0.05}, f"expected trump def4 penalty 0.05, got {p2}"
+
+    # 3. Defender 4th hand loses to K in NT -> 0.06; loses to CT (spot <=T) in NT -> no penalty
+    p3 = CardbotEngine._fourth_hand_penalties(
+        history=hist_def4_k, cb_strain=K_NT, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_raw
+    )
+    assert p3 == {(ace_c, 1): 0.06}, f"expected NT def4 penalty 0.06, got {p3}"
+
+    hist_def4_t = [(0, cb(0, 1), 0, 0), (1, cb(0, 2), 1, 0), (2, ten_c, 2, 0), (3, cb(0, 0), 3, 0)]
+    assert CardbotEngine._fourth_hand_penalties(
+        history=hist_def4_t, cb_strain=K_NT, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_raw
+    ) == {}
+
+    # 4. Declarer 4th hand loses: declarer=0(N), observer defender=1(E), hidden_seats=[0, 3](N, W).
+    # Trick: E(1) leads C3, S(2) C4, W(3) CK, N(0) C2 -> slot4 = 0 (N).
+    hist_decl4_k = [(1, cb(0, 1), 0, 0), (2, cb(0, 2), 1, 0), (3, king_c, 2, 0), (0, cb(0, 0), 3, 0)]
+    assert CardbotEngine._fourth_hand_penalties(
+        history=hist_decl4_k, cb_strain=K_NT, declarer_nesw=0, hidden_seats=[0, 3], m_raw=m_raw
+    ) == {}
+    p4 = CardbotEngine._fourth_hand_penalties(
+        history=hist_decl4_k, cb_strain=2, declarer_nesw=0, hidden_seats=[0, 3], m_raw=m_raw
+    )
+    assert p4 == {(ace_c, 0): 0.05}, f"expected decl4 side-suit JQK penalty 0.05, got {p4}"
+
+    # 5. Guards: ruffed trick, partner won, forced (only 1 hidden seat can hold CA) -> {}
+    hist_ruff = [(0, cb(0, 1), 0, 0), (1, cb(0, 2), 1, 0), (2, cb(2, 0), 2, 0), (3, cb(0, 0), 3, 0)]
+    assert CardbotEngine._fourth_hand_penalties(
+        history=hist_ruff, cb_strain=2, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_raw
+    ) == {}
+    # Lead by E(1) CK, S(2) C4, N(0) C3, W(3) C2 -> E(1) won, partner of W(3)!
+    hist_pwon = [(1, king_c, 0, 0), (2, cb(0, 2), 1, 0), (0, cb(0, 1), 2, 0), (3, cb(0, 0), 3, 0)]
+    assert CardbotEngine._fourth_hand_penalties(
+        history=hist_pwon, cb_strain=2, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_raw
+    ) == {}
+    m_forced = m_raw.copy()
+    m_forced[ace_c, 0] = 0.0
+    m_forced[ace_c, 1] = 1.0
+    assert CardbotEngine._fourth_hand_penalties(
+        history=hist_def4_k, cb_strain=2, declarer_nesw=2, hidden_seats=[1, 3], m_raw=m_forced
+    ) == {}
+
+
+def test_score_worlds_opening_lead() -> None:
+    from types import SimpleNamespace
+    import deck52
+    from cardbot.encoder import K_NT, cb_card_to_ben
+    from cardbot.engine import CardbotConfig, CardbotEngine
+
+    eng = object.__new__(CardbotEngine)
+    eng.cfg = CardbotConfig()
+    assert eng.cfg.lead_weight == 0.0
+    assert eng.cfg.fourth_hand_logic is False
+    worlds = [[(1 << 13) - 1, ((1 << 13) - 1) << 13, ((1 << 13) - 1) << 26, ((1 << 13) - 1) << 39]]
+    played_by = [0, 0, 0, 0]
+    lead_cb = 12  # CA -> BEN S/C mapping handled by cb_card_to_ben
+    captured = {}
+
+    class _StubSampler:
+        def get_opening_lead_scores_nn(self, auction, vuln, models, handsamples, opening_lead_card):
+            captured["shape"] = handsamples.shape
+            captured["sum0"] = float(handsamples[0].sum())
+            captured["lead_c"] = opening_lead_card
+            return np.full(len(handsamples), 0.25, dtype=np.float32)
+
+    models_ok = SimpleNamespace(
+        binfo_model=object(),
+        lead_suit_model=object(),
+        lead_nt_model=object(),
+        n_cards_play=32,
+    )
+    sc = eng._score_worlds_opening_lead(
+        worlds=worlds,
+        lho_nesw=1,
+        played_by_seat=played_by,
+        opening_lead_cb=lead_cb,
+        cb_strain=2,
+        auction=["1H", "Pass", "2H", "Pass", "4H", "Pass", "Pass", "Pass"],
+        vuln=[False, False],
+        models=models_ok,
+        sampler=_StubSampler(),
+    )
+    assert sc is not None and sc.shape == (1,) and abs(float(sc[0]) - 0.25) < 1e-6
+    assert captured["shape"] == (1, 32)
+    assert abs(captured["sum0"] - 13.0) < 1e-6
+    assert captured["lead_c"] == deck52.card52to32(cb_card_to_ben(lead_cb))
+
+    # Graceful None return when sampler or lead model is absent (e.g. cardbot_api.py)
+    assert eng._score_worlds_opening_lead(
+        worlds=worlds, lho_nesw=1, played_by_seat=played_by, opening_lead_cb=lead_cb,
+        cb_strain=2, auction=["1H", "Pass", "Pass", "Pass"], vuln=[False, False],
+        models=models_ok, sampler=None,
+    ) is None
+    models_no_lead = SimpleNamespace(binfo_model=object(), lead_suit_model=None, lead_nt_model=None, n_cards_play=32)
+    assert eng._score_worlds_opening_lead(
+        worlds=worlds, lho_nesw=1, played_by_seat=played_by, opening_lead_cb=lead_cb,
+        cb_strain=K_NT, auction=["1NT", "Pass", "Pass", "Pass"], vuln=[False, False],
+        models=models_no_lead, sampler=_StubSampler(),
+    ) is None
+
+
+def test_cardbot_play_reward_threshold_override() -> None:
+    from configparser import ConfigParser
+    import types
+    from types import SimpleNamespace
+
+    # 1. Verify shipped configs keep [cardplay] at 0.8 and override [cardbot] where intended
+    cfg_dir = SRC_DIR / "config"
+    for name, expected_cb in (
+        ("BENCB.conf", -1.0),
+        ("default_api.conf", -1.0),
+        ("cardbot-alone-onnx.conf", -1.0),
+        ("cardbot-blend-onnx.conf", None),
+    ):
+        cp = ConfigParser()
+        assert cp.read(cfg_dir / name), f"failed to read {name}"
+        assert cp.getfloat("cardplay", "play_reward_threshold_NN") == 0.8, name
+        got_cb = (
+            cp.getfloat("cardbot", "play_reward_threshold_NN")
+            if cp.has_option("cardbot", "play_reward_threshold_NN") else None
+        )
+        assert got_cb == expected_cb, f"{name}: expected [cardbot] threshold {expected_cb}, got {got_cb}"
+
+    # 2. Verify CardPlayer applies [cardbot] override only when cardbot picks the card,
+    #    and falls back to [cardplay] play_reward_threshold_NN when unset (None).
+    for mod in ("tensorflow", "colorama", "scipy", "scipy.stats"):
+        if mod not in sys.modules:
+            try:
+                __import__(mod)
+            except ImportError:
+                m = types.ModuleType(mod)
+                if mod == "colorama":
+                    m.Fore = m.Back = m.Style = SimpleNamespace(__getattr__=lambda _: "")
+                    m.init = lambda *a, **k: None
+                sys.modules[mod] = m
+
+    import deck52
+    from botcardplayer import CardPlayer
+
+    # Two cards: AS (0) has higher DD score (1.0) and low NN score (0.1);
+    # AH (13) has lower DD score (0.0) and high NN score (0.9).
+    # With threshold=0.8 and IMP factor=2, AH gets +1.8 -> 1.8 > 1.0 (AH wins).
+    # With threshold=-1 or 0.0, no bonus is added -> AS wins (1.0 > 0.0).
+    c_dd = 0     # AS
+    c_nn = 13    # AH
+    card_dd = {
+        c_dd: (9.0, 1.0, 0.9, "dd"),
+        c_nn: (9.0, 0.0, 0.9, "dd"),
+    }
+    nn_scores = np.zeros(32, dtype=np.float32)
+    nn_scores[deck52.card52to32(c_dd)] = 0.1
+    nn_scores[deck52.card52to32(c_nn)] = 0.9
+
+    def make_player(ben_thresh: float, cb_thresh):
+        class _StubCardbot:
+            def evaluate_play(self, player, cur, tricks, play_check=None):
+                return SimpleNamespace(fallback=None, dd_solved=None, weights=None, quality=1.0)
+            def fast_scores_nn(self, ev, n_cards):
+                return nn_scores
+            def review_samples(self, ev, n):
+                return []
+
+        p = object.__new__(CardPlayer)
+        p.models = SimpleNamespace(
+            n_cards_play=32,
+            pimc_trust_NN=0.0,
+            play_reward_threshold_NN=ben_thresh,
+            cardbot_play_reward_threshold_NN=cb_thresh,
+            play_reward_threshold_NN_factor_IMP=2.0,
+            play_reward_threshold_NN_factor_MP=5.0,
+            matchpoint=False,
+            use_real_imp_or_mp=True,
+            pimc_ben_dd_declaring=False,
+            pimc_ben_dd_defending=False,
+            use_suit_adjust=False,
+            draw_trump_reward=0.0,
+            draw_trump_penalty=0.0,
+            cardbot=_StubCardbot(),
+            cardbot_weight=0.5,
+            force_suitc=False,
+            use_suitc=False,
+        )
+        p.player_i = 3
+        p.strain_i = 0  # NT
+        p.contract = "3NS"
+        p.hand_str = "A2.A2.32.5432"
+        p.public_hand_str = "K3.K3.54.9876"
+        p.missing_cards = np.zeros(4, dtype=int)
+        p.sample_hands_for_review = 0
+        p.verbose = False
+        p.get_random_generator = lambda: np.random.default_rng(0)
+        p.calculate_trump_adjust = lambda *a, **k: [0, 0, 0, 0]
+        p.calculate_suit_adjust_for_nt = lambda *a, **k: [0, 0, 0, 0]
+        p.cardbot_play_check = lambda *a, **k: None
+        p.score_dd_solved = lambda *a, **k: (card_dd, ([], 0))
+        return p
+
+    # Shared models: [cardplay]=0.8, [cardbot]=-1 -> BEN gets bonus (AH), cardbot disables bonus (AS)
+    p = make_player(ben_thresh=0.8, cb_thresh=-1.0)
+    ben_resp = p.pick_card_after_pimc_eval(
+        0, 0, [], [], None, card_dd, None, 1.0, [], "Lead", p.missing_cards, ([], 0), None, nn_scores
+    )
+    assert ben_resp.card.code() == c_nn, f"stock BEN should apply 0.8 bonus and pick AH, got {ben_resp.card}"
+
+    cb_resp = p.play_card_cardbot("alone", 0, 0, [], [], None, 1.0, None, None, "Lead")
+    assert cb_resp.card.code() == c_dd, f"cardbot with -1 override should skip bonus and pick AS, got {cb_resp.card}"
+
+    # Fallback: [cardbot] unset (None) inherits [cardplay]=0.8 -> cardbot applies bonus (AH)
+    p_fallback = make_player(ben_thresh=0.8, cb_thresh=None)
+    cb_fb = p_fallback.play_card_cardbot("alone", 0, 0, [], [], None, 1.0, None, None, "Lead")
+    assert cb_fb.card.code() == c_nn, f"cardbot with None override should inherit 0.8, got {cb_fb.card}"
+
+    # Edge case: [cardbot]=0.0 must disable bonus rather than falling back to [cardplay]=0.8
+    p_zero = make_player(ben_thresh=0.8, cb_thresh=0.0)
+    cb_zero = p_zero.play_card_cardbot("alone", 0, 0, [], [], None, 1.0, None, None, "Lead")
+    assert cb_zero.card.code() == c_dd, f"cardbot with 0.0 override should disable bonus, got {cb_zero.card}"
+
+    # Symmetric case: [cardplay]=-1, [cardbot]=0.5 -> BEN skips bonus (AS), cardbot applies bonus (AH)
+    p_sym = make_player(ben_thresh=-1.0, cb_thresh=0.5)
+    ben_sym = p_sym.pick_card_after_pimc_eval(
+        0, 0, [], [], None, card_dd, None, 1.0, [], "Lead", p_sym.missing_cards, ([], 0), None, nn_scores
+    )
+    cb_sym = p_sym.play_card_cardbot("alone", 0, 0, [], [], None, 1.0, None, None, "Lead")
+    assert ben_sym.card.code() == c_dd
+    assert cb_sym.card.code() == c_nn
+
+
 if __name__ == "__main__":
     test_card_and_suit_roundtrip()
     test_trick_winner()
     test_sampler_counts_marginals_and_weighted_draw()
+    test_sampler_3seat_weighted_draw()
     test_encoder_shapes()
     test_cardbot_role()
     test_fast_scores_nn()
+    test_fast_scores_nn_max_pool()
+    test_fourth_hand_penalties()
+    test_score_worlds_opening_lead()
+    test_cardbot_play_reward_threshold_override()
     test_auction_ll_opponent_weight()
     test_mask_bidinfo_states()
     test_select_lead_card_in_suit()

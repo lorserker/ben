@@ -47,11 +47,15 @@ models/TF2models/decl_nt_2024-07-08-E20.keras
 models/TF2models/decl_suit_2024-07-08-E20.keras
 models/TF2models/Jack_righty_nt_2024-07-16-E07.keras
 models/TF2models/Jack_righty_suit_2024-07-16-E07.keras
-# cardbot v1 (the configs use cardbot_v2_*)
+# cardbot v1 and v2 (the configs use cardbot_v3_*)
 models/onnx/cardbot_fast_nt.onnx
 models/onnx/cardbot_fast_suit.onnx
 models/onnx/cardbot_belief_nt.onnx
 models/onnx/cardbot_belief_suit.onnx
+models/onnx/cardbot_v2_fast_nt.onnx
+models/onnx/cardbot_v2_fast_suit.onnx
+models/onnx/cardbot_v2_belief_nt.onnx
+models/onnx/cardbot_v2_belief_suit.onnx
 src/Eastdb.*
 src/Westdb.*
 src/Northdb.*

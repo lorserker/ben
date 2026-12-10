@@ -665,6 +665,11 @@ class Models:
         models.cardbot_ben_dd_defending = conf.getboolean('cardbot', 'cardbot_ben_dd_defending', fallback=False)
         models.cardbot_weight = conf.getfloat('cardbot', 'cardbot_weight', fallback=0.5)
         models.cardbot_lead_carding = conf.getboolean('cardbot', 'cardbot_lead_carding', fallback=True)
+        # Override [cardplay] play_reward_threshold_NN when cardbot picks the card (None = inherit [cardplay])
+        models.cardbot_play_reward_threshold_NN = (
+            conf.getfloat('cardbot', 'play_reward_threshold_NN')
+            if conf.has_option('cardbot', 'play_reward_threshold_NN') else None
+        )
         if models.cardbot_own_pick and (models.cardbot_ben_dd_declaring or models.cardbot_ben_dd_defending):
             raise ValueError("[cardbot] cardbot_own_pick cannot be blended with BEN's DD: set cardbot_ben_dd_declaring/defending = False")
         # The play engine BENCB (the API's playEngine) is cardbot on the sides switched on above.
@@ -682,12 +687,15 @@ class Models:
         if any(models.cardbot_sides.values()):
             from cardbot import CardbotConfig, CardbotEngine
             cb_cfg = CardbotConfig(
-                fast_suit=conf.get('cardbot', 'fast_suit', fallback='models/onnx/cardbot_v2_fast_suit.onnx'),
-                fast_nt=conf.get('cardbot', 'fast_nt', fallback='models/onnx/cardbot_v2_fast_nt.onnx'),
-                belief_suit=conf.get('cardbot', 'belief_suit', fallback='models/onnx/cardbot_v2_belief_suit.onnx'),
-                belief_nt=conf.get('cardbot', 'belief_nt', fallback='models/onnx/cardbot_v2_belief_nt.onnx'),
+                fast_suit=conf.get('cardbot', 'fast_suit', fallback='models/onnx/cardbot_v3_fast_suit.onnx'),
+                fast_nt=conf.get('cardbot', 'fast_nt', fallback='models/onnx/cardbot_v3_fast_nt.onnx'),
+                belief_suit=conf.get('cardbot', 'belief_suit', fallback='models/onnx/cardbot_v3_belief_suit.onnx'),
+                belief_nt=conf.get('cardbot', 'belief_nt', fallback='models/onnx/cardbot_v3_belief_nt.onnx'),
                 worlds=conf.getint('cardbot', 'worlds', fallback=200),
                 pool=conf.getint('cardbot', 'pool', fallback=6),
+                lead_pool=conf.getint('cardbot', 'lead_pool', fallback=0),
+                lead_belief_temp=conf.getfloat('cardbot', 'lead_belief_temp', fallback=0.0),
+                pip_pool=conf.get('cardbot', 'pip_pool', fallback='sum').strip(),
                 auc_weight=conf.getfloat('cardbot', 'auc_weight', fallback=0.45),
                 auc_weight_opponents=(conf.getfloat('cardbot', 'auc_weight_opponents')
                                       if conf.has_option('cardbot', 'auc_weight_opponents') else None),
@@ -695,6 +703,9 @@ class Models:
                 belief_weight=conf.getfloat('cardbot', 'belief_weight', fallback=0.25),
                 play_weight=conf.getfloat('cardbot', 'play_weight', fallback=0.5),
                 play_floor=conf.getfloat('cardbot', 'play_floor', fallback=1e-3),
+                fourth_hand_logic=conf.getboolean('cardbot', 'fourth_hand_logic', fallback=False),
+                lead_weight=conf.getfloat('cardbot', 'lead_weight', fallback=0.0),
+                lead_floor=conf.getfloat('cardbot', 'lead_floor', fallback=1e-3),
                 suit_belief_temp=conf.getfloat('cardbot', 'suit_belief_temp', fallback=2.0),
                 nt_belief_temp=conf.getfloat('cardbot', 'nt_belief_temp', fallback=1.0),
                 policy_blend=conf.getfloat('cardbot', 'policy_blend', fallback=0.04),

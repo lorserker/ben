@@ -422,7 +422,8 @@ class CardPlayer:
             merged = {card: (*values[:3], f"Cardbot|{values[0]:.2f} {values[1]:.2f} {values[2]:.2f}") for card, values in cardbot_cards.items()}
             quality = ev.quality
             engine = "Cardbot"
-        return self.pick_card_after_pimc_eval(trick_i, leader_i, current_trick52, tricks52, players_states, merged, None, quality, samples, play_status, self.missing_cards, claims, shown_out_suits, card_scores_nn, engine=engine)
+        play_reward_threshold_NN = getattr(self.models, 'cardbot_play_reward_threshold_NN', None)
+        return self.pick_card_after_pimc_eval(trick_i, leader_i, current_trick52, tricks52, players_states, merged, None, quality, samples, play_status, self.missing_cards, claims, shown_out_suits, card_scores_nn, engine=engine, play_reward_threshold_NN=play_reward_threshold_NN)
 
     def play_card(self, trick_i, leader_i, current_trick52, tricks52, players_states, worlds, bidding_scores, quality, probability_of_occurence, shown_out_suits, play_status, lead_scores, play_scores, logical_play_scores, discard_scores, features):
         role = cardbot_role(self.models, self.player_i, trick_i)
@@ -1030,7 +1031,9 @@ class CardPlayer:
             print("Trump adjust", trump_adjust)
         return trump_adjust
 
-    def pick_card_after_pimc_eval(self, trick_i, leader_i, current_trick, tricks52,  players_states, card_dd, bidding_scores, quality, samples, play_status, missing_cards, claim, shown_out_suits, card_scores_nn, engine=None):
+    def pick_card_after_pimc_eval(self, trick_i, leader_i, current_trick, tricks52,  players_states, card_dd, bidding_scores, quality, samples, play_status, missing_cards, claim, shown_out_suits, card_scores_nn, engine=None, play_reward_threshold_NN=None):
+        if play_reward_threshold_NN is None:
+            play_reward_threshold_NN = self.models.play_reward_threshold_NN
         bad_play = []
         claim_cards, claim_tricks = claim
         if claim_cards :
@@ -1084,7 +1087,7 @@ class CardPlayer:
                 # Ignore cards not suggested by the NN
                 if insta_score < self.models.pimc_trust_NN:
                     continue
-                if insta_score > self.models.play_reward_threshold_NN and self.models.play_reward_threshold_NN > 0:
+                if insta_score > play_reward_threshold_NN and play_reward_threshold_NN > 0:
                     if self.models.matchpoint:
                         adjust_card += round(insta_score * self.models.play_reward_threshold_NN_factor_MP,2)
                     else:
