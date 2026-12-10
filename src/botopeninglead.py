@@ -6,6 +6,7 @@ import tensorflow as tf
 import binary
 import deck52
 import calculate
+import cardscoring
 import scoring
 
 from objects import Card, CardResp, CandidateCard
@@ -104,78 +105,19 @@ class BotLead:
         print("=" * 50)
 
     def _opening_lead_suit_adjust(self, auction, contract):
-        suit_adjust = [0.0, 0.0, 0.0, 0.0]
-        partnersuit = bidding.get_partner_suit(self.seat, auction)
-        if partnersuit is not None and partnersuit < 4:
-            suit_adjust[partnersuit] += self.models.reward_lead_partner_suit
-        strain_i = bidding.get_strain_i(contract)
-        if self.models.trump_lead_penalty and 0 < strain_i < 5:
-            suit_adjust[strain_i - 1] -= self.models.trump_lead_penalty[0]
-            trumps = self.hand_str.split('.')[strain_i - 1]
-            if trumps == 'A':
-                suit_adjust[strain_i - 1] -= self.models.trump_lead_penalty[1]
-            elif trumps == 'K':
-                suit_adjust[strain_i - 1] -= self.models.trump_lead_penalty[2]
-            elif trumps == 'Q':
-                suit_adjust[strain_i - 1] -= self.models.trump_lead_penalty[3]
-        if int(contract[0]) >= 6:
-            for i, suit in enumerate(self.hand_str.split('.')):
-                if not suit:
-                    continue
-                if suit[0] == 'Q' and 'J' not in suit:
-                    suit_adjust[i] -= 1.0
-                elif suit[0] == 'J' and 'T' not in suit:
-                    suit_adjust[i] -= 0.5
-        return suit_adjust
+        return cardscoring.opening_lead_suit_adjust(self.seat, self.hand_str, auction, contract,
+                                                    self.models.reward_lead_partner_suit, self.models.trump_lead_penalty)
 
     def _find_opening_lead_cardbot(self, auction):
         """Cardbot's solved opening-lead worlds scored by BEN for IMPs or matchpoints."""
-        from cardbot.encoder import cb_card_to_ben
         with ModelTimer.time_call('cardbot'):
             ev = self.models.cardbot.evaluate_lead(self, auction)
         if ev.fallback is not None:
             return ev.fallback
 
         contract = bidding.get_contract(auction)
-        scores_by_trick = scoring.contract_scores_by_trick(contract, tuple(self.vuln))
         suit_adjust = self._opening_lead_suit_adjust(auction, contract)
-        real_scores = calculate.calculate_score(ev.dd_solved, 0, 0, scores_by_trick)
-        if self.models.matchpoint:
-            mp_scores = calculate.calculate_mp_score_probability(real_scores, ev.weights)
-            imp_scores = None
-        else:
-            mp_scores = None
-            imp_scores = calculate.calculate_imp_score(real_scores, weights=ev.weights)
-
-        level = int(contract[0])
-        tricks_needed_to_set = 13 - (level + 6) + 1
-        wts = np.asarray(ev.weights, dtype=np.float64)
-        fast_by_c52 = {cb_card_to_ben(cb_c): float(p) for cb_c, p in zip(ev.legal_cb, ev.fast_probs)}
-
-        candidate_cards = []
-        for c52, def_tricks in ev.dd_solved.items():
-            dt = np.asarray(def_tricks, dtype=np.float64)
-            e_decl_tricks = float(wts @ (13.0 - dt))
-            p_defeat = float(wts[dt >= tricks_needed_to_set].sum())
-            adj = suit_adjust[c52 // 13]
-            e_mp = None if mp_scores is None else float(mp_scores[c52]) + 10.0 * adj
-            e_imp = None if imp_scores is None else float(imp_scores[c52]) + adj
-            candidate_cards.append(CandidateCard(
-                card=Card.from_code(int(c52)),
-                insta_score=fast_by_c52.get(int(c52), 0.0),
-                expected_tricks_dd=e_decl_tricks,
-                p_make_contract=1.0 - p_defeat,
-                expected_score_mp=e_mp,
-                expected_score_imp=e_imp,
-                msg=f"Cardbot|suit adjust={adj}" if adj != 0 else "Cardbot",
-            ))
-
-        if self.models.matchpoint:
-            candidate_cards.sort(key=lambda c: (c.expected_score_mp, round(c.insta_score, 3)), reverse=True)
-            who = "Cardbot-MP"
-        else:
-            candidate_cards.sort(key=lambda c: (c.expected_score_imp, round(c.insta_score, 3)), reverse=True)
-            who = "Cardbot-IMP"
+        candidate_cards, who = cardscoring.score_cardbot_lead(ev, contract, self.vuln, self.models.matchpoint, suit_adjust)
 
         # Cardbot picks the suit; BEN's lead conventions pick the card within it
         lead52 = candidate_cards[0].card.code()

@@ -468,7 +468,7 @@ def query_flag(name):
     return value is not None and value.strip().lower() in ['true', '1', 't', 'y', 'yes']
 
 
-from api_parse import BadRequest, create_auction, parse_ctx_to_bids, parse_vuln, hand_problem, deal_problem
+from api_parse import BadRequest, create_auction, parse_ctx_to_bids, parse_vuln, hand_problem, deal_problem, parse_matchtype
 
 
 def require_args(*names):
@@ -498,22 +498,6 @@ def build_info():
     return info
 
 
-def parse_matchtype(args):
-    """
-    Read the scoring from the request: True for matchpoints, False for IMPs,
-    None when the request does not say.
-
-    `matchtype` is the Seat Robot API's name for it; `tournament` is the name
-    BEN has always read and `scoring` is Lia's, and both are still accepted.
-    When more than one is given, `matchtype` wins.
-
-    Matchpoints: MP, matchpoint, matchpoints, pairs (case-insensitive).
-    Anything else is IMPs.
-    """
-    value = args.get("matchtype") or args.get("tournament") or args.get("scoring")
-    if not value:
-        return None
-    return value.strip().lower() in ['mp', 'matchpoint', 'matchpoints', 'pairs']
 
 random = True
 # For some strange reason parameters parsed to the handler must be an array

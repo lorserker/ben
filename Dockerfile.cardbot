@@ -17,7 +17,7 @@ WORKDIR /app
 RUN pip install --break-system-packages --no-cache-dir "numpy>=2.0.0,<2.1.0" onnxruntime flask waitress colorama
 
 # Python source: cardbot_api.py and the TensorFlow-free modules it pulls in
-COPY src/cardbot_api.py src/api_parse.py src/binary.py src/deck52.py src/scoring.py src/objects.py /app/
+COPY src/cardbot_api.py src/api_parse.py src/binary.py src/deck52.py src/scoring.py src/objects.py src/carding.py src/util.py src/calculate.py src/cardscoring.py /app/
 ADD src/bidding /app/bidding/
 ADD src/cardbot /app/cardbot/
 ADD src/ddsolver /app/ddsolver/

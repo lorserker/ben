@@ -1,9 +1,11 @@
 """Slim card-play server: cardbot for the opening lead and every card, without TensorFlow.
 
 Answers GET /lead, GET /play and GET / of the Seat Robot API with the same parameters and the same
-answers as gameapi.py, but plays only: there is no /bid. Cardbot picks each card itself on raw
-score blended with its FastPolicy (cardbot_own_pick in BEN), not on IMPs or matchpoints as BENCB
-in gameapi.py does. The auction is read with BEN-21GF's bidder and bidding-info networks in ONNX
+answers as gameapi.py, but plays only: there is no /bid. Cardbot's worlds are scored as IMPs or
+matchpoints the way BENCB in gameapi.py scores them (cardscoring.py; the request's matchtype, else
+[models] matchpoint), or cardbot picks each card itself on raw score blended with its FastPolicy
+(cardbot_own_pick in BEN): own_pick_declaring and own_pick_defending choose per side. For the opening lead BEN's lead conventions pick the
+card in the suit chosen (lead_carding). The auction is read with BEN-21GF's bidder and bidding-info networks in ONNX
 for every seat. Needs numpy, onnxruntime, flask, colorama and BEN's DD solver (dds3 or
 bridge-solver); waitress serves it when installed (Dockerfile.cardbot).
 
@@ -23,14 +25,18 @@ from types import SimpleNamespace
 import numpy as np
 from flask import Flask, jsonify, request
 
+import cardscoring
+import carding
 import deck52
-from api_parse import BadRequest, create_auction, parse_ctx_to_bids, parse_vuln, hand_problem, deal_problem
+import scoring
+from api_parse import BadRequest, create_auction, parse_ctx_to_bids, parse_vuln, hand_problem, deal_problem, parse_matchtype
 from bidding import bidding
 from cardbot import CardbotConfig, CardbotEngine
 from cardbot.encoder import ben_card_to_cb
 from ddsolver.ddsolver import DDSolver
 from nn.bid_info_onnx import BidInfo
 from nn.bidder_onnx import Bidder
+from objects import Card, CardResp, CandidateCard
 
 # Keep in step with gameapi.py
 version = '0.9.0.7'
@@ -72,7 +78,29 @@ models = SimpleNamespace(
     bidder_model=bidder,
     opponent_model=opponent,
     binfo_model=BidInfo(model_path("bidding", "info")),
+    # BEN's lead conventions (carding.select_right_card) for the small card cardbot leads
+    lead_from_pips_nt=conf.get("lead", "lead_from_pips_nt", fallback="24"),
+    lead_from_pips_suit=conf.get("lead", "lead_from_pips_suit", fallback="135"),
 )
+# Cardbot picks the lead suit, BEN's lead conventions pick the card, as BENCB does (cardbot_lead_carding)
+lead_carding = conf.getboolean("cardbot", "lead_carding", fallback=True)
+# Per side, False: BEN scores cardbot's worlds as IMPs or matchpoints, as BENCB does (cardbot_own_pick = False);
+# True: cardbot's own pick on raw score blended with FastPolicy. The opening lead is defending.
+# By default scored when declaring, cardbot's own pick when defending: in a 399-board A/B at IMPs (v2 models)
+# scoring gained 17 tricks as declarer and nothing on the lead or in defence. A conf with the older single
+# own_pick sets both.
+_own_pick_both = conf.getboolean("cardbot", "own_pick") if conf.has_option("cardbot", "own_pick") else None
+own_pick_declaring = conf.getboolean("cardbot", "own_pick_declaring",
+                                     fallback=False if _own_pick_both is None else _own_pick_both)
+own_pick_defending = conf.getboolean("cardbot", "own_pick_defending",
+                                     fallback=True if _own_pick_both is None else _own_pick_both)
+# IMPs or matchpoints when the request does not say (matchtype / tournament / scoring)
+default_matchpoint = conf.getboolean("models", "matchpoint", fallback=False)
+# As BEN's [cardplay] use_real_imp_or_mp: score each world as IMPs / MP (False: average tricks)
+use_real_imp_or_mp = conf.getboolean("cardplay", "use_real_imp_or_mp", fallback=True)
+# BEN's lead preferences ([adjustments] in default_api.conf)
+reward_lead_partner_suit = conf.getfloat("adjustments", "reward_lead_partner_suit", fallback=0.5)
+trump_lead_penalty = [float(x) for x in conf.get("adjustments", "trump_lead_penalty", fallback="[0.2, 0.2, 0.5, 0.2]").strip("[]").split(",") if x.strip()]
 
 engine = CardbotEngine(CardbotConfig(
     fast_suit=conf.get("cardbot", "fast_suit"),
@@ -198,6 +226,81 @@ def choose(**kwargs):
                                    sample_hands_for_review=sample_hands_for_review, **kwargs)
 
 
+def request_matchpoint():
+    requested = parse_matchtype(request.args)
+    return default_matchpoint if requested is None else requested
+
+
+def evaluate(**kwargs):
+    with engine_lock:
+        return engine._evaluate(models=models, sampler=None, dds=dds, **kwargs)
+
+
+def scored_lead(*, seat_i, hand, contract, vuln, auction, matchpoint, **kwargs):
+    """The opening lead as BENCB picks it: cardbot's lead worlds scored as IMPs / MP with BEN's
+    lead preferences (botopeninglead.BotLead._find_opening_lead_cardbot)."""
+    ev = evaluate(seat_nesw=seat_i, contract=contract, vuln=vuln, auction=auction, **kwargs)
+    if ev.fallback is not None:
+        return ev.fallback
+    suit_adjust = cardscoring.opening_lead_suit_adjust(seat_i, hand, auction, contract,
+                                                       reward_lead_partner_suit, trump_lead_penalty)
+    candidates, who = cardscoring.score_cardbot_lead(ev, contract, vuln, matchpoint, suit_adjust)
+    return CardResp(card=candidates[0].card, candidates=candidates,
+                    samples=engine.review_samples(ev, sample_hands_for_review),
+                    shape=-1, hcp=-1, quality=ev.quality, who=who, claim=-1)
+
+
+def scored_play(*, acting, decl_i, contract, is_decl_vuln, n_tricks_taken, matchpoint, **kwargs):
+    """A card as BENCB scores it: cardbot's worlds as IMPs / MP (cardscoring.score_dd_solved, as
+    botcardplayer.play_card_cardbot), best expected score first, then expected tricks, then
+    cardbot's FastPolicy, then the lower of equal cards. BEN's later layers in
+    pick_card_after_pimc_eval (claim check, trump / NT suit adjustments, NN reward, SuitC and
+    carding of equal cards) need its play networks and are not applied here."""
+    ev = evaluate(seat_nesw=acting, contract=contract, is_decl_vuln=is_decl_vuln, **kwargs)
+    if ev.fallback is not None:
+        return ev.fallback
+    player_i = (acting - decl_i - 1) % 4      # 0 LHO, 1 dummy, 2 RHO, 3 declarer
+    card_dd, _ = cardscoring.score_dd_solved(
+        ev.dd_solved, ev.weights, True, contract=contract, player_i=player_i, n_tricks_taken=n_tricks_taken,
+        score_by_tricks_taken=[scoring.score(contract, is_decl_vuln, n) for n in range(14)],
+        matchpoint=matchpoint, use_real_imp_or_mp=use_real_imp_or_mp, dds=dds, weighted_make=True)
+    from cardbot.encoder import cb_card_to_ben
+    fast_by_c52 = {cb_card_to_ben(cb_c): float(p) for cb_c, p in zip(ev.legal_cb, ev.fast_probs)}
+    candidates = []
+    for c52, (e_tricks, e_score, e_make, _msg) in card_dd.items():
+        score_kind = ("expected_score_mp" if matchpoint else "expected_score_imp") if use_real_imp_or_mp else "expected_score_dd"
+        e_score = round(e_score, 0) if score_kind == "expected_score_mp" else round(e_score, 2) if score_kind == "expected_score_imp" else e_score
+        candidates.append(CandidateCard(card=Card.from_code(int(c52)), insta_score=round(fast_by_c52.get(int(c52), 0.0), 3),
+                                        expected_tricks_dd=round(e_tricks, 3), p_make_contract=e_make,
+                                        msg="Cardbot", **{score_kind: e_score}))
+    if use_real_imp_or_mp:
+        key = lambda c: (c.expected_score_mp if matchpoint else c.expected_score_imp, c.expected_tricks_dd, c.insta_score, c.card.code())
+    elif matchpoint:
+        key = lambda c: (c.expected_tricks_dd, c.insta_score, c.card.code())
+    else:
+        key = lambda c: (round(5 * c.p_make_contract, 1), c.expected_score_dd, c.insta_score, c.card.code())
+    # card.code() last: of equal cards the lower one (a higher code is a lower rank)
+    candidates.sort(key=key, reverse=True)
+    return CardResp(card=candidates[0].card, candidates=candidates,
+                    samples=engine.review_samples(ev, sample_hands_for_review),
+                    shape=-1, hcp=-1, quality=ev.quality, who=f"Cardbot-{'MP' if matchpoint else 'IMP'}", claim=-1)
+
+
+def card_lead(card_resp, hand, contract, rng):
+    """The opening lead with BEN's lead conventions: cardbot's suit, carding.select_lead_card_in_suit's
+    card in it (lead_from_pips_* for a small card, the top of a touching sequence for an honour)."""
+    if not lead_carding:
+        return card_resp
+    hand52 = np.zeros(52, dtype=np.int32)
+    hand52[hand_cards52(hand)] = 1
+    lead52 = card_resp.card.code()
+    carded52 = int(carding.select_lead_card_in_suit(hand52, lead52, rng, contract, models, False))
+    if carded52 != lead52:
+        card_resp.card = Card.from_code(carded52)
+        card_resp.who = f"{card_resp.who}+carding"
+    return card_resp
+
+
 @app.after_request
 def cors(response):
     # The Seat Robot API: a browser calls us
@@ -229,9 +332,14 @@ def lead():
         decl_i = bidding.get_decl_i(contract)
         if (decl_i + 1) % 4 != seat_i:
             raise BadRequest(f"Not this player to lead: the contract is {contract}, so {NESW[(decl_i + 1) % 4]} leads")
-        card_resp = choose(seat_nesw=seat_i, contract=contract, is_decl_vuln=bool(vuln[decl_i % 2]), vuln=vuln,
-                           auction=auction, own_mask=mask_of(hand_cards52(hand)), dummy_mask=0, decl_mask=0,
-                           dummy_visible=False, tricks52=[], current_trick52=[], rng=rng_for(hand, auction, vuln))
+        lead_args = dict(is_decl_vuln=bool(vuln[decl_i % 2]), own_mask=mask_of(hand_cards52(hand)), dummy_mask=0,
+                         decl_mask=0, dummy_visible=False, tricks52=[], current_trick52=[], rng=rng_for(hand, auction, vuln))
+        if own_pick_defending:
+            card_resp = choose(seat_nesw=seat_i, contract=contract, vuln=vuln, auction=auction, **lead_args)
+        else:
+            card_resp = scored_lead(seat_i=seat_i, hand=hand, contract=contract, vuln=vuln, auction=auction,
+                                    matchpoint=request_matchpoint(), **lead_args)
+        card_resp = card_lead(card_resp, hand, contract, rng_for(hand, auction, vuln, "carding"))
         print(f"Lead {NESW[seat_i]} {contract}: {card_resp.card.symbol()} in {time.time() - t_start:0.2f} s", flush=True)
         return answer(card_resp)
     except BadRequest as e:
@@ -282,10 +390,12 @@ def play():
         current_trick52 = cards52[n_done:]
         played_by = [[] for _ in range(4)]
         leader = (decl_i + 1) % 4
+        tricks_won = [0, 0]     # NS, EW
         for trick in tricks52:
             for k, c in enumerate(trick):
                 played_by[(leader + k) % 4].append(c)
             leader = (leader + deck52.get_trick_winner_i(trick, (strain_i - 1) % 5)) % 4
+            tricks_won[leader % 2] += 1
         for k, c in enumerate(current_trick52):
             played_by[(leader + k) % 4].append(c)
         to_play = (leader + len(current_trick52)) % 4
@@ -313,10 +423,22 @@ def play():
         dummy_mask = mask_of(remaining[dummy_i]) if cards52 else 0
         decl_mask = mask_of(remaining[seat_i]) if seat_i == decl_i else 0
         own_mask = dummy_mask if acting == dummy_i else mask_of(remaining[seat_i])
-        card_resp = choose(seat_nesw=acting, contract=contract, is_decl_vuln=bool(vuln[decl_i % 2]), vuln=vuln,
-                           auction=auction, own_mask=own_mask, dummy_mask=dummy_mask, decl_mask=decl_mask,
-                           dummy_visible=bool(cards52), tricks52=tricks52, current_trick52=current_trick52,
-                           rng=rng_for(hand, dummy, auction, vuln, played))
+        play_args = dict(vuln=vuln, auction=auction, own_mask=own_mask, dummy_mask=dummy_mask, decl_mask=decl_mask,
+                         dummy_visible=bool(cards52), tricks52=tricks52, current_trick52=current_trick52,
+                         rng=rng_for(hand, dummy, auction, vuln, played))
+        is_decl_vuln = bool(vuln[decl_i % 2])
+        declaring = acting % 2 == decl_i % 2
+        if own_pick_declaring if declaring else own_pick_defending:
+            card_resp = choose(seat_nesw=acting, contract=contract, is_decl_vuln=is_decl_vuln, **play_args)
+        elif not cards52:
+            # The opening lead sent to /play: scored as /lead scores it
+            card_resp = scored_lead(seat_i=acting, hand=hand, contract=contract, matchpoint=request_matchpoint(),
+                                    is_decl_vuln=is_decl_vuln, **play_args)
+        else:
+            card_resp = scored_play(acting=acting, decl_i=decl_i, contract=contract, is_decl_vuln=is_decl_vuln,
+                                    n_tricks_taken=tricks_won[acting % 2], matchpoint=request_matchpoint(), **play_args)
+        if not cards52:
+            card_resp = card_lead(card_resp, hand, contract, rng_for(hand, auction, vuln, "carding"))
         print(f"Play {NESW[acting]} {contract} trick {len(tricks52) + 1}: {card_resp.card.symbol()} in {time.time() - t_start:0.2f} s", flush=True)
         return answer(card_resp, {"player": cardplayer})
     except BadRequest as e:

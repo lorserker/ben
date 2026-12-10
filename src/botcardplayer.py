@@ -7,7 +7,7 @@ import tensorflow as tf
 
 import binary
 import deck52
-import calculate
+import cardscoring
 import scoring
 
 from claim import Claimer
@@ -657,90 +657,17 @@ class CardPlayer:
         return result
 
     def score_dd_solved(self, dd_solved, probabilities_list, use_probability, weighted_make=False):
-        """Expected tricks, IMP/MP score and making chance per card from DD results.
-
-        dd_solved maps each card to the tricks this side takes on every world, the worlds
-        weighted by probabilities_list (summing to 1) when use_probability. Shared by BEN's own
-        samples and by other engines that solve their own worlds (cardbot), so every engine
-        is scored the same way for IMPs and matchpoints. weighted_make: weigh the making
-        chance too, for engines whose worlds are far from equally likely.
+        """Expected tricks, IMP/MP score and making chance per card from DD results (see
+        cardscoring.score_dd_solved, shared with the slim cardbot server).
         Returns ({card: (tricks, score, p_make, msg)}, (claim_cards, max_tricks)).
         """
-        # if defending the target is another
-        level = int(self.contract[0])
-        if self.player_i % 2 == 1:
-            tricks_needed = level + 6 - self.n_tricks_taken
-        else:
-            tricks_needed = 13 - (level + 6) - self.n_tricks_taken + 1
+        return cardscoring.score_dd_solved(
+            dd_solved, probabilities_list, use_probability,
+            contract=self.contract, player_i=self.player_i, n_tricks_taken=self.n_tricks_taken,
+            score_by_tricks_taken=self.score_by_tricks_taken, matchpoint=self.models.matchpoint,
+            use_real_imp_or_mp=self.models.use_real_imp_or_mp, dds=self.dds,
+            weighted_make=weighted_make, verbose=self.verbose)
 
-        if self.verbose:
-            print(f"Tricks needed: {tricks_needed} (level={level}, n_tricks_taken={self.n_tricks_taken}, player_i={self.player_i})")
-            print("Calculating tricks. Using probability {}".format(use_probability))
-            self.dds.print_dd_results(dd_solved)
-        if use_probability:
-            card_tricks = self.dds.expected_tricks_dds_probability(dd_solved, probabilities_list)
-        else:
-            card_tricks = self.dds.expected_tricks_dds(dd_solved)
-        #print(card_tricks)
-        if weighted_make and use_probability:
-            probs = [float(p) for p in probabilities_list]
-            making = {card: round(sum(p for p, x in zip(probs, values) if x >= tricks_needed), 3) for card, values in dd_solved.items()}
-        else:
-            making = self.dds.p_made_target(tricks_needed)(dd_solved)
-
-        if self.verbose:
-            print(f"Making probability (p_make with tricks_needed={tricks_needed}):")
-            for card, prob in making.items():
-                print(f"  {deck52.decode_card(card)}: {prob:.3f}")
-
-        if self.models.use_real_imp_or_mp:
-            if self.verbose:
-                print(f"Probabilities: [{', '.join(f'{x:>6.2f}' for x in probabilities_list[:20])}{' ]' if len(probabilities_list) <= 20 else '...]'}")
-
-            # print("Calculated scores")
-            real_scores = calculate.calculate_score(dd_solved, self.n_tricks_taken, self.player_i, self.score_by_tricks_taken)
-            if self.verbose:
-                print("Real scores")
-                print("\n".join(
-                    f"{Card.from_code(int(k))}: [{', '.join(f'{x:>5}' for x in v[:20])}{' ]' if len(v) <= 20 else '...'}"
-                    for k, v in real_scores.items()
-                ))
-
-            if use_probability:
-                if self.models.matchpoint:
-                    card_ev = calculate.calculate_mp_score_probability(dd_solved,probabilities_list)
-                else:
-                    card_ev = calculate.calculate_imp_score_probability(real_scores,probabilities_list)
-            else:
-                if self.models.matchpoint:
-                    card_ev = calculate.calculate_mp_score(real_scores)
-                else:
-                    card_ev = calculate.calculate_imp_score(real_scores)
-
-        else:
-            if use_probability:
-                if self.models.matchpoint:
-                    card_ev = calculate.get_card_ev_mp_probability(dd_solved, probabilities_list)
-                else:
-                    card_ev = calculate.get_card_ev_probability(dd_solved, probabilities_list, self.n_tricks_taken, self.player_i, self.score_by_tricks_taken)
-            else:
-                if self.models.matchpoint:
-                    card_ev = calculate.get_card_ev_mp(dd_solved, self.n_tricks_taken, self.player_i)
-                else:
-                    card_ev = calculate.get_card_ev(dd_solved, self.n_tricks_taken, self.player_i, self.score_by_tricks_taken)
-
-        card_result = {}
-        claim_cards = []
-        max_value = round(max(card_tricks.values()),1)
-        claim_cards = [k for k, v in card_tricks.items() if abs(v - max_value) <= 0.0001]
-        for key in dd_solved.keys():
-            card_result[key] = (card_tricks[key], card_ev[key], making[key], "")
-            if self.verbose:
-                print(f'{deck52.decode_card(key)} {card_tricks[key]:0.3f} {card_ev[key]:5.2f} {making[key]:0.2f}')
-
-        return card_result, (claim_cards, max_value)
-    
-    
     def next_card_softmax(self, trick_i):
         if self.verbose:
             print(f"next_card_softmax. Model: {self.playermodel.name} trick: {trick_i+1}")

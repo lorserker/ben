@@ -151,6 +151,21 @@ small host, because inside a container every host core counts even when `--cpus`
 $ docker run -d -p 8085:8085 -e DDS_MAX_THREADS=1 ghcr.io/lorserker/ben-cardbot:0.9.0.8
 ````
 
+Its settings are in [src/config/cardbot_api.conf](src/config/cardbot_api.conf); to change them, mount your own
+copy over it (`-v $PWD/cardbot_api.conf:/app/config/cardbot_api.conf`). Two of them decide how cardbot picks its cards:
+- `lead_carding` (`[cardbot]`): `True` = cardbot picks the suit of the opening lead and BEN's lead conventions pick
+  the card in it (`[lead]` `lead_from_pips_nt` / `lead_from_pips_suit` for a small card, the top of a touching
+  sequence for an honour), as BENCB in gameapi.py leads. `False` = cardbot's own card, chosen double dummy, which
+  follows no agreement.
+- `own_pick_declaring` / `own_pick_defending` (`[cardbot]`): `False` = BEN scores cardbot's worlds as IMPs or
+  matchpoints, as BENCB does (the request's `matchtype`, else `[models]` `matchpoint`). `True` = cardbot picks
+  each card on its own raw score. The opening lead counts as defending. By default declarer play is scored
+  (`False`) and the lead and defence are cardbot's own (`True`).
+
+**This setting changes what your opening lead's card means.** If your robot plays in Brill's dailies, tell Brill
+which one you chose so that your partner reads your leads correctly: with `lead_carding = True` your leads follow
+BEN-21GF's carding, with `False` only the suit of your lead carries meaning.
+
 You can build it locally like below to test local changes. New Mac is ARM based (not x86), you need to build locally as well.
 
 ````

@@ -126,3 +126,21 @@ def deal_problem(hand_str, dummy_str, cards):
         if upper.count(card) > 1:
             return f"{card} is played twice"
     return None
+
+
+def parse_matchtype(args):
+    """
+    Read the scoring from the request: True for matchpoints, False for IMPs,
+    None when the request does not say.
+
+    `matchtype` is the Seat Robot API's name for it; `tournament` is the name
+    BEN has always read and `scoring` is Lia's, and both are still accepted.
+    When more than one is given, `matchtype` wins.
+
+    Matchpoints: MP, matchpoint, matchpoints, pairs (case-insensitive).
+    Anything else is IMPs.
+    """
+    value = args.get("matchtype") or args.get("tournament") or args.get("scoring")
+    if not value:
+        return None
+    return value.strip().lower() in ['mp', 'matchpoint', 'matchpoints', 'pairs']
