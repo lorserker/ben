@@ -86,20 +86,30 @@ jobs:
           platforms: linux/arm64
           load: true
           tags: ben-cardbot:smoke-arm64
-      # Emulated, so slow: one /lead proves the image starts, loads its networks and finds the arm64 solver
+      # Emulated, so slow: one /lead proves the image starts, loads its networks and finds the arm64 solver.
+      # Under QEMU a v3 opening lead (4,000 worlds) takes about 3 minutes, so wait for the server with GET /
+      # (no solving) and then send ONE /lead with a long limit: a retried /lead queues behind the first one
+      # (the server plays one card at a time), so every retry times out (0.9.0.8's first rebuild hung so).
       - name: Smoke test arm64 /lead
+        timeout-minutes: 30
         run: |
           docker run -d --name smoke-arm64 --platform linux/arm64 -p 8086:8085 ben-cardbot:smoke-arm64
-          ok=
+          up=
           for i in $(seq 1 60); do
             if [ "$(docker inspect -f '{{.State.Running}}' smoke-arm64)" != true ]; then
               echo "Container exited during startup"; break
             fi
-            out=$(curl -sS --max-time 180 'http://localhost:8086/lead?user=smoketest&dealer=N&seat=E&vul=&ctx=1N--3N----&hand=KQT52.Q3.J84.T92&tournament=imp' || true)
-            case "$out" in *'"card"'*) echo "lead: $out"; ok=1; break;; esac
+            if curl -sS --max-time 30 -o /dev/null 'http://localhost:8086/'; then up=1; break; fi
             sleep 5
           done
-          docker exec smoke-arm64 uname -m
+          ok=
+          if [ -n "$up" ]; then
+            start=$(date +%s)
+            out=$(curl -sS --max-time 900 'http://localhost:8086/lead?user=smoketest&dealer=N&seat=E&vul=&ctx=1N--3N----&hand=KQT52.Q3.J84.T92&tournament=imp' || true)
+            echo "lead after $(( $(date +%s) - start )) s: $out"
+            case "$out" in *'"card"'*) ok=1;; esac
+          fi
+          docker exec smoke-arm64 uname -m || true
           if [ -z "$ok" ]; then
             docker logs --tail 50 smoke-arm64
             exit 1
