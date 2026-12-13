@@ -406,7 +406,7 @@ class Driver:
             else:
                 pbn_str += " "
         # Add an additional line break if the total number of bids is not divisible by 4
-        if i % 4 != 0:
+        if len(self.bid_responses) % 4 != 0:
             pbn_str += "\n"
             
         if len(notes) > 0:

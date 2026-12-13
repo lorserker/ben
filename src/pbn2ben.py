@@ -19,8 +19,17 @@ def load(fin):
     hands_nesw = None
     recommendation = None
     scoring_lines = []
+    open_comment = False
     for line in fin:
-        if line.startswith("% PBN") or line == "\n":
+        # Track { } commentary (e.g. a hand diagram), which may span several
+        # lines and contain blank lines: those must not end the board.
+        # PBN comments do not nest; a tag line closes an unterminated one.
+        if line.startswith('['):
+            open_comment = False
+        in_comment = open_comment or line.lstrip().startswith('{')
+        if '{' in line or '}' in line:
+            open_comment = line.rfind('{') > line.rfind('}')
+        if line.startswith("% PBN") or (line == "\n" and not in_comment):
             if dealer != None:
                 board = {
                     'deal': ' '.join(hands_nesw),      
@@ -37,7 +46,7 @@ def load(fin):
                 dealer= None
                 recommendation = None
         if inside_auction_section:
-            if line.startswith('[') or line == "\n":  # Check if it's the start of the next tag
+            if line.startswith('[') or line == "\n" or in_comment:  # Next tag, end of board or commentary
                 inside_auction_section = False
             else:
                 # Convert bids
