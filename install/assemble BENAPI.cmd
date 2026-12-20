@@ -37,7 +37,7 @@ robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Meadowlark-*8744*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Natural-*8744*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" WJ-*8744* Meckwell-*8744*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Acol-*8744*
-robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Rays-Sayc-*8744* Rusty-*8744* Jethro-*8744* Tenace-*8744* BridgeBaron-*8744* Pidgin-*8744*
+robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Rays-Sayc-*8744* Rusty-*8744* Jethro-*8744* Tenace-*8744* BridgeBaron-*8744* Pidgin-*8744* CardBot-RL-*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" righty*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" lefty*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Lead*

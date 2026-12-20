@@ -35,6 +35,7 @@ robocopy ..\BBA\CC "BBA\BBA\CC" Pidgin.bbsa
 robocopy ..\BBA\CC "BBA\BBA\CC" Creole.bbsa
 robocopy ..\BBA\CC "BBA\BBA\CC" Rays-Sayc.bbsa
 robocopy ..\BBA\CC "BBA\BBA\CC" Rusty.bbsa
+robocopy ..\BBA\CC "BBA\BBA\CC" CardBot-RL.bbsa
 
 robocopy ..\src\config\opponent "BBA\config\opponent" /E
 
@@ -75,7 +76,7 @@ robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Robo-Sayc-*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E WBridge5-*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E BRL-Sayc-* Meadowlark-* Natural-*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E WJ-* Meckwell-* Acol-*
-robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Rays-Sayc-* Rusty-* Jethro-* Tenace-* BridgeBaron-* Pidgin-*
+robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Rays-Sayc-* Rusty-* Jethro-* Tenace-* BridgeBaron-* Pidgin-* CardBot-RL-*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E SD_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E RPDD_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Contract*
