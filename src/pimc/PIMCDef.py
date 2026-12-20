@@ -419,19 +419,15 @@ class BGADefDLL:
 
         # Iterate over all suits
         for suit_index, suit_name in suits.items():
-            # Update LHO constraints based on shown_suits_0
+            # Declarer has shown out
             if suit_index in shown_suits_declarer:
                 setattr(self.declarer_constraints, f"Min{suit_name}", 0)
                 setattr(self.declarer_constraints, f"Max{suit_name}", 0)
-                setattr(self.declarer_constraints, f"Min{suit_name}", 0)
-                setattr(self.declarer_constraints, f"Max{suit_name}", 0 if suit_index in shown_suits_declarer else 13)
             
-            # Update RHO constraints based on shown_suits_2
-            elif suit_index in shown_suits_partner:
+            # Partner has shown out (both can be void in the same suit)
+            if suit_index in shown_suits_partner:
                 setattr(self.partner_constraints, f"Min{suit_name}", 0)
                 setattr(self.partner_constraints, f"Max{suit_name}", 0)
-                setattr(self.partner_constraints, f"Min{suit_name}", 0)
-                setattr(self.partner_constraints, f"Max{suit_name}", 0 if suit_index in shown_suits_partner else 13)
 
     def print_dd_results(self, dd_solved, print_result=True):
         print("\n".join(f"{Card.from_code(int(k))}: [{', '.join(f'{x:>2}' for x in v[:10])}..." for k, v in dd_solved.items()))

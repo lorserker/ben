@@ -227,7 +227,7 @@ class BGADLL:
             else: 
                 min_lho[i] = max(min_lho[i] - margin - self.already_shown_lho[i], 0)
             # If samples show 2-card- we only increase by 1 
-            if max_rho[i] <= 2:
+            if max_lho[i] <= 2:
                 max_lho[i] = min(max_lho[i] + 1 - self.already_shown_lho[i], 13)
             else:
                 max_lho[i] = min(max_lho[i] + margin - self.already_shown_lho[i], 13)

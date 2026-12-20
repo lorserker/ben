@@ -10,7 +10,7 @@ The tools come from three places:
 - **In [Bridge-Robot-Utilities](https://github.com/ThorvaldAagaard/Bridge-Robot-Utilities):** `MergePBNFiles`, `Split_PBN`, `ExtractDatumScore` and `ComputeDatumScores`. The executables are attached to its [releases](https://github.com/ThorvaldAagaard/Bridge-Robot-Utilities/releases). `ComputeDatumScores` is source only.
 - **Deals for special bidding situations:** [Practice-Bidding-Scenarios](https://github.com/ThorvaldAagaard/Practice-Bidding-Scenarios).
 
-If you only want to train, skip to [Step 6](#step-6---convert-the-boards-to-binary). The finished `-OK_boards.pbn` files are published on the [training-data release](https://github.com/lorserker/ben/releases/tag/training-data), one zip per system (`GIB-BBO-8730-OK_boards.zip`, `BEN-21GF-8730-OK_boards.zip` and so on). One million raw deals in BBA format are also there: [1mill.bba](https://github.com/lorserker/ben/releases/download/training-data/1mill.bba).
+If you only want to train, skip to [Step 6](#step-6---convert-the-boards-to-binary). The finished `-OK_boards.pbn` files are published on the [training-data release](https://github.com/lorserker/ben/releases/tag/training-data), one zip per system, holding the boards the current model of that system was trained on (EPBot 8744, as `<name>-8744-OK_boards.zip`: `BEN-21GF`, `GIB-BBO`, `MicroBridge`, `LIA-21GF`, `QPlus-21GF`, `WBridge5-21GF`, `BEN-SAYC`, `Meadowlark`, `Robo-Sayc`, `Shark-Sayc` and `WBridge5-Sayc`; `BEN-sayc-8730-OK_boards.zip` stays because BEN's own SAYC network is still the 8730 one). One million raw deals in BBA format are also there: [1mill.bba](https://github.com/lorserker/ben/releases/download/training-data/1mill.bba).
 
 ## Unattended run
 
@@ -220,3 +220,14 @@ info = models/TF2models/BEN-21GF-8740-Info_<date>-E30.keras
 ```
 
 Then play a match against the previous model to see whether it bids better.
+
+### Step 10 - publish the training boards
+
+When a new model goes into the configs, publish the boards it was trained on, so the release always holds the training data of the models BEN ships. Zip `<name>.pbn-OK_boards.pbn` (the run's `train.pbn` is the same set) as `<name>-OK_boards.zip`, upload it to the [training-data release](https://github.com/lorserker/ben/releases/tag/training-data), and delete the older file of the same system:
+
+```
+gh release upload training-data <name>-OK_boards.zip --repo lorserker/ben
+gh release delete-asset training-data <old name>-OK_boards.zip --repo lorserker/ben --yes
+```
+
+Then update the file names in the introduction above.
