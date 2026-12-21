@@ -914,6 +914,35 @@ class BBABotBid:
 
         return arr_suits
 
+    # EPBot has room for 53 calls and fails on the next one ("Index was outside the bounds of the array")
+    EPBOT_MAX_CALLS = 53
+
+    @staticmethod
+    def close_long_auction(auction):
+        """End an auction that has reached EPBOT_MAX_CALLS. It only gets that long when a side runs from
+        doubled contract to doubled contract, so the last one is played doubled: ending it with passes
+        alone would let them escape undoubled, and pass would look better than double to us."""
+        calls = list(auction)
+        last = next((i for i in range(len(calls) - 1, -1, -1) if bidding.BID2ID[calls[i]] >= 5), None)
+        if last is None:
+            return calls
+        after = calls[last + 1:]
+        if 'X' in after:
+            # Redoubled: they would have run again, so it is not played redoubled
+            if 'XX' in after:
+                calls = calls[:last + 1 + after.index('XX')]
+        else:
+            declaring = last % 2
+            ran = any(calls[i] == 'X' and i % 2 != declaring for i in range(last))
+            if ran:
+                # The next defender to call doubles
+                if len(calls) % 2 == declaring:
+                    calls.append('PASS')
+                calls.append('X')
+        while len(calls) < 4 or calls[-3:] != ['PASS'] * 3:
+            calls.append('PASS')
+        return calls
+
     def bid_hand(self, auction, deal):
         # deal must list our own hand first, then LHO, partner and RHO
         # (as botbidder.translate_hands does) - not North first.
@@ -952,11 +981,17 @@ class BBABotBid:
         # Now bid the hand to the end, starting with the player after the last call
         # Three passes end the auction after a bid, four passes when nobody has bid
         position = position % 4
+        calls_made = sum(1 for bid in auction if bidding.BID2ID[bid] >= 2)
         while passes < 3 or (not bid_made and passes < 4):
 
+            if calls_made >= self.EPBOT_MAX_CALLS:
+                bba_auction = self.close_long_auction(bba_auction)
+                sys.stderr.write(f"{Fore.YELLOW}Auction reached the {self.EPBOT_MAX_CALLS} calls EPBot can hold, closed as {bba_auction[-8:]}{Fore.RESET}\n")
+                break
             new_bid = self.players[position].get_bid()
             for i in range(4):
                 self.players[i].set_bid(position, new_bid)
+            calls_made += 1
             if new_bid == 0:
                 passes += 1
             else:

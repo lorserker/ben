@@ -1,3 +1,4 @@
+import copy
 import sys
 import time
 import math
@@ -12,7 +13,7 @@ import deck52
 from util import get_all_hidden_cards32, get_all_hidden_cards, convert_to_probability_with_weight, sample_keys
 from configparser import ConfigParser
 from util import hand_to_str
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from colorama import Fore, Back, Style, init
 from objects import Card
 from openinglead.openinglead import validate_lead
@@ -75,12 +76,46 @@ def player_to_nesw_i(player_i, contract):
     decl_i = bidding.get_decl_i(contract)
     return (decl_i + player_i + 1) % 4
 
+class SharedRowCache:
+    """Scores per row (hand) kept across requests and boards, in at most max_bytes.
+    gameapi gets the whole board with every /play, so without this the hands sampled at the
+    previous card are scored again. The least recently used contexts are dropped first."""
+
+    # Dict slot, the headers of the key and the value (a float32 scalar), rounded up
+    ROW_OVERHEAD = 200
+
+    def __init__(self, max_bytes):
+        self.max_bytes = max_bytes
+        self.bytes = 0
+        self.contexts = OrderedDict()   # context -> [rows, bytes]
+        self.requested = 0
+        self.computed = 0
+
+    def rows(self, context):
+        entry = self.contexts.setdefault(context, [{}, 0])
+        self.contexts.move_to_end(context)
+        return entry[0]
+
+    def added(self, context, rows, size):
+        """size bytes were added to rows. A context dropped while its rows were computed (by
+        another greenlet) is not counted: its rows go away with the caller."""
+        entry = self.contexts.get(context)
+        if entry is None or entry[0] is not rows:
+            return
+        entry[1] += size
+        self.bytes += size
+        while self.bytes > self.max_bytes:
+            _, (_, dropped) = self.contexts.popitem(last=False)
+            self.bytes -= dropped
+
+
 class Sample:
 
     def __init__(self, lead_accept_threshold, lead_accept_threshold_suit, lead_accept_threshold_honors, lead_accept_threshold_partner_trust, bidding_threshold_sampling, play_accept_threshold_opponents, play_accept_threshold_declarer, play_accept_threshold_partner, min_play_accept_threshold_samples, bid_accept_play_threshold, 
                  bid_accept_threshold_bidding, bid_extend_play_threshold, sample_hands_auction, min_sample_hands_auction, sample_boards_for_auction, sample_boards_for_auction_step, warn_to_few_samples, increase_for_bid_count, sample_boards_for_auction_opening_lead, 
                  sample_hands_opening_lead, sample_hands_play, min_sample_hands_play, min_sample_hands_play_bad, sample_boards_for_play, max_unknown_cards_for_sampling, use_biddinginfo, check_remaining_cards, check_discard, use_distance, no_samples_when_no_search, exclude_samples, no_biddingqualitycheck_after_bid_count, 
-                 hcp_reduction_factor, shp_reduction_factor, sample_previous_round_if_needed, verbose):
+                 hcp_reduction_factor, shp_reduction_factor, sample_previous_round_if_needed, verbose, shared_cache_mb=32, max_sampling_seconds=0):
+        self.max_sampling_seconds = max_sampling_seconds
         self.lead_accept_threshold = lead_accept_threshold
         self.lead_accept_threshold_suit = lead_accept_threshold_suit
         self.lead_accept_threshold_honors = lead_accept_threshold_honors
@@ -118,6 +153,8 @@ class Sample:
         self.sample_previous_round_if_needed = sample_previous_round_if_needed
 
         self.verbose = verbose
+        # Shared by the copies for_request makes; None when switched off
+        self._shared_rows = SharedRowCache(shared_cache_mb * 1024 * 1024) if shared_cache_mb > 0 else None
         self._row_cache = {}
         self._row_cache_bytes = 0
         self._order_stats = {}
@@ -126,12 +163,25 @@ class Sample:
     ROW_CACHE_MAX_BYTES = 512 * 1024 * 1024
 
     def clear_sample_cache(self):
-        """Forget the per-row results cached for the previous board."""
+        """Forget the per-row results cached for the previous board. The shared rows stay:
+        their contexts hold everything the scores depend on."""
         self._row_cache = {}
         self._row_cache_bytes = 0
         self._order_stats = {}
 
-    def cached_rows(self, context, rows, compute):
+    def for_request(self):
+        """A copy for one request, with its own settings and per-board cache, so concurrent
+        requests cannot change or clear each other's. The shared rows are common."""
+        sampler = copy.copy(self)
+        sampler.clear_sample_cache()
+        return sampler
+
+    @staticmethod
+    def encoding_context(models):
+        """The settings the auction and hand encoding depends on, for a shared context."""
+        return (models.model_version, models.ns, models.ew, models.n_cards_play, models.n_cards_bidding)
+
+    def cached_rows(self, context, rows, compute, shared=False):
         """One result per row of rows (a 2D array), computed by compute(rows_subset), which
         must return one result per row. A row's result does not depend on the other rows in
         the batch (the networks predict every row on its own, and give bit-identical
@@ -140,12 +190,20 @@ class Sample:
         Each distinct new row is computed once, in one batch.
         The exception is a batch of one row: TensorFlow takes another kernel for it, which
         can differ in the last bit, so single rows are cached apart from batched rows, and a
-        single new row of a larger batch is computed in a batch of two."""
+        single new row of a larger batch is computed in a batch of two.
+        shared keeps the rows across requests (one number per row only). The context must then
+        also hold the models themselves (not their id, which can be reused) and
+        encoding_context, as another request may play other systems."""
         single = rows.shape[0] == 1
-        context = (context, single)
-        if self._row_cache_bytes > self.ROW_CACHE_MAX_BYTES:
-            self.clear_sample_cache()
-        cache = self._row_cache.setdefault(context, {})
+        shared_rows = self._shared_rows if shared else None
+        if shared_rows is not None:
+            context = (context, single, rows.dtype.str, rows.shape[1:])
+            cache = shared_rows.rows(context)
+        else:
+            context = (context, single)
+            if self._row_cache_bytes > self.ROW_CACHE_MAX_BYTES:
+                self.clear_sample_cache()
+            cache = self._row_cache.setdefault(context, {})
         flat = np.ascontiguousarray(rows).reshape(rows.shape[0], -1)
         keys = [row.tobytes() for row in flat]
         missing = {}
@@ -160,7 +218,13 @@ class Sample:
                 results = compute(rows[index])
             for key, result in zip(missing, results):
                 cache[key] = result
-            self._row_cache_bytes += sum(len(key) + 100 + getattr(result, 'nbytes', 8) for key, result in zip(missing, results))
+            if shared_rows is not None:
+                shared_rows.added(context, cache, len(missing) * (len(keys[0]) + shared_rows.ROW_OVERHEAD))
+            else:
+                self._row_cache_bytes += sum(len(key) + 100 + getattr(result, 'nbytes', 8) for key, result in zip(missing, results))
+        if shared_rows is not None:
+            shared_rows.requested += len(keys)
+            shared_rows.computed += len(missing)
         return np.array([cache[key] for key in keys])
 
     @classmethod
@@ -199,11 +263,13 @@ class Sample:
         no_biddingquality_after_bid_count = conf.getint('bidding', 'no_biddingquality_after_bid_count', fallback=12)
         hcp_reduction_factor = conf.getfloat('sampling', 'hcp_reduction_factor', fallback=0.9)
         shp_reduction_factor = conf.getfloat('sampling', 'shp_reduction_factor', fallback=0.5)
+        shared_cache_mb = conf.getint('sampling', 'shared_cache_mb', fallback=32)
+        max_sampling_seconds = conf.getfloat('sampling', 'max_sampling_seconds', fallback=0)
         sample_previous_round_if_needed = conf.getboolean('sampling', 'sample_previous_round_if_needed', fallback=False)        
         return cls(lead_accept_threshold, lead_accept_threshold_suit, lead_accept_threshold_honors, lead_accept_threshold_partner_trust, bidding_threshold_sampling, play_accept_threshold_opponents, play_accept_threshold_declarer, play_accept_threshold_partner, min_play_accept_threshold_samples, 
                    bid_accept_play_threshold, bid_accept_threshold_bidding, bid_extend_play_threshold, sample_hands_auction, min_sample_hands_auction, sample_boards_for_auction, sample_boards_for_auction_step, warn_to_few_samples, increase_for_bid_count, 
                    sample_boards_for_auction_opening_lead, sample_hands_opening_lead, sample_hands_play, min_sample_hands_play, min_sample_hands_play_bad, sample_boards_for_play, max_unknown_cards_for_sampling, use_biddinginfo, check_remaining_cards, check_discard, use_distance, no_samples_when_no_search, 
-                   exclude_samples, no_biddingquality_after_bid_count, hcp_reduction_factor, shp_reduction_factor, sample_previous_round_if_needed, verbose)
+                   exclude_samples, no_biddingquality_after_bid_count, hcp_reduction_factor, shp_reduction_factor, sample_previous_round_if_needed, verbose, shared_cache_mb, max_sampling_seconds)
 
     @property
     def sample_hands_auction(self):
@@ -213,7 +279,15 @@ class Sample:
     def min_sample_hands_auction(self):
         return self._min_sample_hands_auction
 
-    def generate_samples_iterative(self, auction_so_far, turn_to_bid, max_samples, needed_samples, rng, hand_str, vuln, models, accepted_samples, aceking):
+    def generate_samples_iterative(self, auction_so_far, turn_to_bid, max_samples, needed_samples, rng, hand_str, vuln, models, accepted_samples, aceking, deadline=None):
+        # max_sampling_seconds is for the whole call, retries included. Each attempt may use half of the time that is
+        # left, so the retries on a simplified auction (doubles skipped, last round dropped) always get their turn.
+        if deadline is None and self.max_sampling_seconds > 0:
+            deadline = time.monotonic() + self.max_sampling_seconds
+        attempt_deadline = None
+        if deadline is not None:
+            now = time.monotonic()
+            attempt_deadline = now + max(0, deadline - now) / 2
         # The longer the aution the more hands we might need to sample
         sample_boards_for_auction = max_samples
         
@@ -242,13 +316,17 @@ class Sample:
             accepted_samples.append(new_samples)
             sorted_scores.append(new_sorted_scores)
             samplings += step
+            timed_out = attempt_deadline is not None and time.monotonic() >= attempt_deadline
+            # Out of time: stop if we have the minimum or already extended, else one last step that extends
+            if timed_out and (extend_samples or current_count >= self._min_sample_hands_auction):
+                break
             # Compare with the bound scaled for the bid count, not max_samples, so long auctions
             # do not start extending before the end of the loop is near
-            extend_samples = (samplings + 3*step >= sample_boards_for_auction)
+            extend_samples = timed_out or (samplings + 3*step >= sample_boards_for_auction)
             # In the first iterations we did not find enough samples
             # so this time we are going to extend below threshold, and create a large sample
             # Another option could be to save doubted samples from earlier iterations
-            if current_count < needed_samples and extend_samples:
+            if current_count < needed_samples and extend_samples and not timed_out:
                 step = self.sample_boards_for_auction_step * 3
 
         if current_count == 0:
@@ -264,7 +342,8 @@ class Sample:
 
         if quality < self.bid_accept_threshold_bidding and binary.get_number_of_bids(auction_so_far) >= 8:
             sys.stderr.write(f"{Fore.YELLOW}Quality {quality:.2f} to low for auction {auction_so_far} - Samplings: {samplings} max {sample_boards_for_auction}{Fore.RESET}\n") 
-        if self.sample_previous_round_if_needed and quality < self.bid_accept_threshold_bidding and binary.get_number_of_bids(auction_so_far) >= 8:
+        time_left = deadline is None or time.monotonic() < deadline
+        if self.sample_previous_round_if_needed and time_left and quality < self.bid_accept_threshold_bidding and binary.get_number_of_bids(auction_so_far) >= 8:
             # Was there a X or XX we can replace with P, then just try again
             auction_updated = False
             auction_so_far_copy = auction_so_far.copy()
@@ -288,12 +367,14 @@ class Sample:
                         needed_samples = needed_samples / 4
                         # Consider transferring found samples, but we also need score and quality then
                         accepted_samples = []
-                        accepted_samples, sorted_scores, p_hcp, p_shp, quality2, samplings = self.generate_samples_iterative(auction_so_far_copy, turn_to_bid, max_samples, needed_samples, rng, hand_str, vuln, models, accepted_samples, aceking)
+                        accepted_samples, sorted_scores, p_hcp, p_shp, quality2, samplings = self.generate_samples_iterative(auction_so_far_copy, turn_to_bid, max_samples, needed_samples, rng, hand_str, vuln, models, accepted_samples, aceking, deadline)
                         
                     else:
                         sys.stderr.write(f"{Fore.YELLOW}Could not update auction {auction_so_far}{Fore.RESET}\n")
 
-        if self.sample_previous_round_if_needed and len(accepted_samples) < self._min_sample_hands_auction and binary.get_number_of_bids(auction_so_far) >= 12:
+        # Out of time we only go on if there is nothing at all to bid on
+        time_left = deadline is None or time.monotonic() < deadline
+        if self.sample_previous_round_if_needed and (time_left or len(accepted_samples) == 0) and len(accepted_samples) < self._min_sample_hands_auction and binary.get_number_of_bids(auction_so_far) >= 12:
             if self.verbose:
                 sys.stderr.write(f"{Fore.YELLOW}Skipping last bidding round{Fore.RESET}\n")
             auction_so_far_copy = auction_so_far.copy()
@@ -301,7 +382,7 @@ class Sample:
             needed_samples = needed_samples / 4
             # Consider transferring found samples, but we also need score and quality then
             accepted_samples = []
-            accepted_samples, sorted_scores, p_hcp, p_shp, quality2, samplings = self.generate_samples_iterative(auction_so_far_copy, turn_to_bid, max_samples, needed_samples, rng, hand_str, vuln, models, accepted_samples, aceking)
+            accepted_samples, sorted_scores, p_hcp, p_shp, quality2, samplings = self.generate_samples_iterative(auction_so_far_copy, turn_to_bid, max_samples, needed_samples, rng, hand_str, vuln, models, accepted_samples, aceking, deadline)
 
         return accepted_samples, sorted_scores, p_hcp, p_shp, quality, samplings
 
@@ -1170,9 +1251,10 @@ class Sample:
     def get_opening_lead_scores_nn(self, auction, vuln, models, handsamples, opening_lead_card):
         assert(handsamples.shape[1] == models.n_cards_play)
         # The score depends only on the leader's hand, which comes back at every card of the board
-        context = ('lead_scores_nn', tuple(auction), tuple(vuln), opening_lead_card)
+        context = ('lead_scores_nn', models.binfo_model, models.lead_nt_model, models.lead_suit_model, self.encoding_context(models),
+                   tuple(auction), tuple(vuln), opening_lead_card)
         return self.cached_rows(context, handsamples,
-                                lambda hands: self.compute_opening_lead_scores_nn(auction, vuln, models, hands, opening_lead_card))
+                                lambda hands: self.compute_opening_lead_scores_nn(auction, vuln, models, hands, opening_lead_card), shared=True)
 
     def compute_opening_lead_scores_nn(self, auction, vuln, models, handsamples, opening_lead_card):
         cards_in_suit = models.n_cards_play // 4
@@ -1259,9 +1341,9 @@ class Sample:
         # The score depends only on the hand (with the pips grouped as the bidder sees them),
         # and the same hands come back at every card of the board
         model = models.bidder_model if partner else models.opponent_model
-        context = ('bid_scores', id(model), nesw_i, tuple(auction), tuple(vuln))
+        context = ('bid_scores', model, self.encoding_context(models), nesw_i, tuple(auction), tuple(vuln))
         return self.cached_rows(context, handbidding,
-                                lambda hands: self.compute_bid_scores(nesw_i, partner, auction, vuln, hands, models)).astype(np.float32, copy=False)
+                                lambda hands: self.compute_bid_scores(nesw_i, partner, auction, vuln, hands, models), shared=True).astype(np.float32, copy=False)
 
     def compute_bid_scores(self, nesw_i, partner, auction, vuln, handbidding, models):
         n_steps = binary.calculate_step_bidding(auction)

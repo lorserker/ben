@@ -111,20 +111,29 @@ class BridgeSolver:
             buf = self._local.buf = (BoardsPBN(), SolvedBoards())
         return buf
 
-    def solve_boards(self, hands_pbn, trump, first, trick_suit, trick_rank, solutions, mode):
+    def solve_boards(self, hands_pbn, trump, first, trick_suit, trick_rank, solutions, mode, leads=None):
         """dds3.solve_board_pbn for every deal of hands_pbn, solved on the library's threads.
+        leads: (suit, rank) of the cards led in turn, deal i with leads[i % len(leads)], instead
+        of the same trick for every deal.
         Returns one dict per deal with dds3's keys: cards, suit, rank, equals, score."""
         boards, solved = self._buffers()
         out = []
-        for start in range(0, len(hands_pbn), MAX_BOARDS):
-            chunk = hands_pbn[start:start + MAX_BOARDS]
+        # Keep the leads of one layout in the same batch
+        step = MAX_BOARDS - MAX_BOARDS % len(leads) if leads else MAX_BOARDS
+        for start in range(0, len(hands_pbn), step):
+            chunk = hands_pbn[start:start + step]
             boards.noOfBoards = len(chunk)
             for i, pbn in enumerate(chunk):
                 d = boards.deals[i]
                 d.trump = trump
                 d.first = first
-                d.currentTrickSuit[:] = trick_suit
-                d.currentTrickRank[:] = trick_rank
+                if leads:
+                    suit, rank = leads[(start + i) % len(leads)]
+                    d.currentTrickSuit[:] = (suit, 0, 0)
+                    d.currentTrickRank[:] = (rank, 0, 0)
+                else:
+                    d.currentTrickSuit[:] = trick_suit
+                    d.currentTrickRank[:] = trick_rank
                 d.remainCards = pbn.encode("ascii")
                 boards.target[i] = -1
                 boards.solutions[i] = solutions

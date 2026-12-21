@@ -479,46 +479,38 @@ class BotLead:
         tricks_needed = 13 - (level + 6) + 1
 
         t_start = time.time()
-        for j, lead_card_i in enumerate(lead_card_indexes):
-            # Subtract the opening lead from the hand
-            lead_hand = self.hand52[0]
-            # So now we need to figure out what the lead was if a pip
+        symbols = 'AKQJT98765432'
+        held = np.nonzero(self.hand52[0])[0]
+        leads = []
+        lead_hands = []     # our hand without the card led
+        for lead_card_i in lead_card_indexes:
+            suit = lead_card_i // 8
             if lead_card_i % 8 == 7:
                 # it's a pip ~> choose a random one
-                pips_mask = np.array([0,0,0,0,0,0,0,1,1,1,1,1,1])
-                lefty_led_pips = self.hand52.reshape((4, 13))[lead_card_i // 8] * pips_mask
                 # Perhaps use human carding, but it is only for estimation
-                opening_lead52 = int((lead_card_i // 8) * 13 + self.get_random_generator().choice(np.nonzero(lefty_led_pips)[0]))
+                pips = [c for c in held if c // 13 == suit and c % 13 >= 7]
+                opening_lead52 = int(self.get_random_generator().choice(pips))
             else:
                 opening_lead52 = deck52.card32to52(lead_card_i)
-            # Create PBN for hand
-            hand_str = ""
-            for k in (range(4)):
-                for l in (range(13)):
-                    if lead_hand[k*13 + l] == 1 and opening_lead52 != k*13 + l:
-                        hand_str += 'AKQJT98765432'[l]
-                if (k != 3): 
-                    hand_str += '.'
-            if self.verbose:
-                print(f"Opening lead being examined: {Card.from_code(opening_lead52)} {n_accepted} samples. " , end="")
-            t_start = time.time()
-            hands_pbn = []
-            for i in range(n_accepted):
-                sample_pbn = 'N:' + hand_str + ' ' + ' '.join(deck52.handxxto52str(hand,self.models.n_cards_bidding) for hand in accepted_samples[i])
-                hands_pbn.append(deck52.convert_cards(sample_pbn,opening_lead52, hand_str, self.get_random_generator(),self.models.n_cards_bidding))
-                # lead is relative to the order in the PBN-file, so West is 0 here
-            onlead = 0
-                
-            dd_solved = self.dds.solve(strain_i, onlead, [opening_lead52], hands_pbn, 1, purpose="lead")
+            leads.append(opening_lead52)
+            lead_hands.append('.'.join(''.join(symbols[c % 13] for c in held if c // 13 == s and c != opening_lead52) for s in range(4)))
 
-            # Convert to plain Python list to avoid numpy scalar overhead in loop
-            dd_max = dd_solved["max"][:n_accepted].tolist() if hasattr(dd_solved["max"], 'tolist') else list(dd_solved["max"][:n_accepted])
-            for i in range(n_accepted):
-                tricks[i, j, 0] = dd_max[i]
-                tricks[i, j, 1] = 1 if (13 - dd_max[i]) >= tricks_needed else 0
+        # All leads in one batch, layout by layout: one large batch keeps all solver threads busy,
+        # one batch per lead does not. The hidden hands get their small cards once per layout.
+        hands_pbn = []
+        for i in range(n_accepted):
+            sample_pbn = f'N:{lead_hands[0]} ' + ' '.join(deck52.handxxto52str(hand, self.models.n_cards_bidding) for hand in accepted_samples[i])
+            sample_pbn = deck52.convert_cards(sample_pbn, leads[0], lead_hands[0], self.get_random_generator(), self.models.n_cards_bidding)
+            hidden_hands = sample_pbn.split(' ', 1)[1]
+            hands_pbn.extend(f'N:{lead_hand} {hidden_hands}' for lead_hand in lead_hands)
 
-            if self.verbose:
-                print(f'dds took: {(time.time() - t_start):0.4f}')
+        # lead is relative to the order in the PBN-file, so West is 0 here
+        dd_solved = self.dds.solve(strain_i, 0, [], hands_pbn, 1, purpose="lead", leads=leads)
+        tricks[:, :, 0] = np.reshape(dd_solved["max"], (n_accepted, len(leads)))
+        tricks[:, :, 1] = 13 - tricks[:, :, 0] >= tricks_needed
+
+        if self.verbose:
+            print(f"Opening leads examined: {' '.join(str(Card.from_code(c)) for c in leads)} on {n_accepted} samples. dds took: {(time.time() - t_start):0.4f}")
         return tricks
 
     def single_dummy_estimates(self, lead_card_indexes, contract, accepted_samples):

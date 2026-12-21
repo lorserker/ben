@@ -27,7 +27,8 @@ File format is JSON Lines, one record per line:
 
 `solve` records hold the full input (`strain_i`, `leader_i`, `current_trick`,
 `hands_pbn`, `solutions`) and the full output, so the replayer can both re-issue
-the call and verify that the answer did not change.
+the call and verify that the answer did not change. When opening leads are compared,
+`leads` holds the cards led in turn: board i of `hands_pbn` with `leads[i % len(leads)]`.
 """
 
 import atexit
@@ -168,7 +169,7 @@ class DDSRecorder:
 
     @classmethod
     def record_solve(cls, strain_i, leader_i, current_trick, hands_pbn, solutions,
-                     purpose, trick, result, elapsed_ms):
+                     purpose, trick, result, elapsed_ms, leads=None):
         if not cls.enabled:
             return
         cls._seq += 1
@@ -181,6 +182,7 @@ class DDSRecorder:
             "strain_i": int(strain_i),
             "leader_i": int(leader_i),
             "current_trick": _coerce_cards(current_trick),
+            **({"leads": _coerce_cards(leads)} if leads else {}),
             "solutions": int(solutions),
             "boards": len(hands_pbn),
             "hands_pbn": list(hands_pbn),

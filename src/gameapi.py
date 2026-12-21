@@ -595,7 +595,8 @@ ModelTimer.enabled = True
 
 if verbose:
     print("Loading sampler")
-sampler = Sample.from_conf(configuration, verbose)
+# Never used directly by a request: each takes sampler.for_request(), so it can change it
+shared_sampler = Sample.from_conf(configuration, verbose)
 
 if models.use_bba:
     print("Using BBA for bidding")
@@ -1107,6 +1108,7 @@ def bad_request_handler(e):
 def bid():
     try:
         t_start = time.time()
+        sampler = shared_sampler.for_request()
         if request.args.get("dealno") or request.args.get("board"):
             dealno = request.args.get("dealno") or request.args.get("board")
             dealno = "{}-{}".format(dealno, datetime.datetime.now().strftime("%Y-%m-%d"))    
@@ -1204,6 +1206,7 @@ def bid():
 def lead():
     try:
         t_start = time.time()
+        sampler = shared_sampler.for_request()
         if request.args.get("dealno") or request.args.get("board"):
             dealno = request.args.get("dealno") or request.args.get("board")
             dealno = "{}-{}".format(dealno, datetime.datetime.now().strftime("%Y-%m-%d"))    
@@ -1287,6 +1290,7 @@ def lead():
 def play():
     try:
         t_start = time.time()
+        sampler = shared_sampler.for_request()
         if request.args.get("dealno") or request.args.get("board"):
             dealno = request.args.get("dealno") or request.args.get("board")
             dealno = "{}-{}".format(dealno, datetime.datetime.now().strftime("%Y-%m-%d"))    
@@ -1493,8 +1497,7 @@ def samples():
         auction = create_auction(parse_ctx_to_bids(request.args.get("ctx")), dealer_i)
         played = request.args.get("played") or ""
         cards = [played[i:i+2] for i in range(0, len(played), 2)]
-        # The sampler's counts on a copy: the shared sampler serves every other request
-        this_sampler = copy.copy(sampler)
+        this_sampler = shared_sampler.for_request()
 
         if not bidding.auction_over(auction) or not cards:
             if cards:
@@ -1503,7 +1506,7 @@ def samples():
             if position == "lead" and bidding.get_contract(auction) is None:
                 raise BadRequest("The auction is passed out: there is nothing left to sample for")
             this_sampler._sample_hands_auction = count     # sample_hands_auction is a read-only property
-            this_sampler.sample_boards_for_auction = max(sampler.sample_boards_for_auction, count)
+            this_sampler.sample_boards_for_auction = max(shared_sampler.sample_boards_for_auction, count)
             bot = BotBid(vuln, hand_str, models, this_sampler, position_i, dealer_i, dds, False, verbose)
             with model_lock_bid:
                 hands_np, scores, _, _, _ = bot.sample_hands_for_auction(auction, position_i)
@@ -1535,7 +1538,7 @@ def samples():
                 raise BadRequest("Asked as dummy: send declarer's seat and hand, with dummy's cards in dummy")
             features = {"aceking": {}}
             this_sampler.sample_hands_play = count
-            this_sampler.sample_boards_for_play = max(sampler.sample_boards_for_play, count)
+            this_sampler.sample_boards_for_play = max(shared_sampler.sample_boards_for_play, count)
             try:
                 with model_lock_play:
                     kind, worlds, _ = play_api(dealer_i, vuln[0], vuln[1], hands, models, this_sampler, contract, strain_i,
@@ -1611,6 +1614,7 @@ def cuebidscores():
 @app.route('/cuebid', methods=['POST'])
 def cuebid():
     t_start = time.time()
+    sampler = shared_sampler.for_request()
     # Override defaults as cuebids must finish 8 boards within 9 mins
     sampler.no_samples_when_no_search = True
     sampler.sample_boards_for_auction = 5000
@@ -1641,21 +1645,18 @@ def cuebid():
         hint_bot = BBABotBid(models.bba_our_cc, models.bba_their_cc, position_i, hand, vuln, dealer_i, models.matchpoint, verbose)
     else:
         hint_bot = BotBid(vuln, hand, models, sampler, position_i, dealer_i, dds, False, verbose)
-        explanations, bba_controlled, preempted = hint_bot.explain_auction(auction, dealer_i)
+        explanations, bba_controlled, preempted = hint_bot.explain_auction(auction)
         hint_bot.bba_is_controlling = bba_controlled
     with model_lock_bid:
         bid = hint_bot.bid(auction)
-    result = bid.to_dict()
-    explanation = ""
-    aler = False
-    if explain:
-        auction.append(bid.bid)
-        if models.use_bba:
-            explanation, alert = hint_bot.explain_last_bid(auction)
-        else:
-            explanation, alert = hint_bot.bbabot.explain_last_bid(auction)
-        result["explanation"] = explanation
-    result = {"bid": bid.bid.replace("PASS","Pass"), "alert": explanation, "artificial" : alert}
+    auction_with_bid = auction + [bid.bid]
+    if models.use_bba:
+        explanation, alert = hint_bot.explain_last_bid(auction_with_bid)
+    elif hint_bot.bbabot is not None:
+        explanation, alert = hint_bot.bbabot.explain_last_bid(auction_with_bid)
+    else:   # no convention cards to explain with
+        explanation, alert = "", False
+    result = {"bid": bid.bid.replace("PASS","Pass"), "alert": explanation, "artificial": as_bool(alert)}
     if record: 
         calculations = {"hand":hand, "vuln":vuln, "dealer":dealer, "turn":turn, "auction":auction, "bid":bid.to_dict()}
         logger.info(f"Calculations cuebid: {json.dumps(calculations)}")
@@ -1859,6 +1860,7 @@ def contract():
 def claim():
     try:
         t_start = time.time()
+        sampler = shared_sampler.for_request()
         claim = int(request.args.get("tricks"))
         # First we extract the hands and seat
         hand_str = request.args.get("hand").replace('_','.')
@@ -2024,6 +2026,7 @@ def autoplay():
     """
     try:
         t_start = time.time()
+        sampler = shared_sampler.for_request()
         ModelTimer.reset()  # Reset timing stats for this request
 
         # Get parameters

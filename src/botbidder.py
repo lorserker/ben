@@ -123,6 +123,29 @@ class BotBid:
         X = ftrs
         return X
     
+    @staticmethod
+    def they_escape_undoubled(auction):
+        """We are in the pass out seat, the last contract is theirs and undoubled, and they have run
+        to another suit from at least two of our doubles in this auction."""
+        if len(auction) < 3 or auction[-1] != 'PASS' or auction[-2] != 'PASS' or not bidding.is_contract(auction[-3]):
+            return False
+        them = (len(auction) - 3) % 2
+        ran_from = 0
+        contract = None
+        doubled = None
+        for i, bid in enumerate(auction):
+            if bidding.is_contract(bid):
+                if i % 2 == them:
+                    if doubled is not None and doubled[1] != bid[1]:
+                        ran_from += 1
+                    contract = bid
+                else:
+                    contract = None
+                doubled = None
+            elif bid == 'X' and i % 2 != them and contract is not None:
+                doubled = contract
+        return ran_from >= 2
+
     def evaluate_rescue_bid(self, auction, passout, samples, candidate_bid, quality, my_bid_no ):
         # check configuration
         if self.verbose:
@@ -244,6 +267,10 @@ class BotBid:
 
         self.my_bid_no = self.get_bid_number_for_player_to_bid(auction)
         candidates, passout = self.get_bid_candidates(auction)
+        escaping = self.they_escape_undoubled(auction)
+        if escaping and not any(c.bid == 'X' for c in candidates):
+            # The simulation must have the choice between pass and double
+            candidates.append(CandidateBid(bid='X', insta_score=0, alert=False, who='They escape', explanation=None))
         quality = 1
         hands_np = None
         samples = []
@@ -563,6 +590,14 @@ class BotBid:
                 else:
                     candidates = sorted(ev_candidates, key=lambda c: (c.expected_score + c.adjust, round(c.insta_score, 2)), reverse=True)
             
+            if escaping:
+                # An auction like this never gives good samples, so the network would decide - and it has not seen
+                # one either. Let the simulation decide between pass and double, even with bad samples
+                x = next((c for c in ev_candidates if c.bid == 'X'), None)
+                p = next((c for c in ev_candidates if c.bid == 'PASS'), None)
+                if x is not None and p is not None and candidates[0].bid == 'PASS' and x.expected_score > max(0, p.expected_score):
+                    candidates = [x] + [c for c in candidates if c.bid != 'X']
+
             who = "Simulation"
             # Print candidates with their relevant information
             if self.verbose:

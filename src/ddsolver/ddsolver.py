@@ -1,3 +1,4 @@
+import itertools
 import sys
 import os
 import threading
@@ -245,33 +246,37 @@ class DDSolver:
         remaining = sum(1 for c in pbn if c not in '. ')
         return (52 - remaining - len(current_trick)) // 4 + 1
 
-    def solve(self, strain_i, leader_i, current_trick, hands_pbn, solutions, purpose=""):
+    def solve(self, strain_i, leader_i, current_trick, hands_pbn, solutions, purpose="", leads=None):
         """Solve a batch of sampled hands with double-dummy.
+
+        leads (cards52) compares opening leads: hands_pbn[i] is solved after the lead of
+        leads[i % len(leads)], and current_trick is empty. One batch for all leads is faster
+        than one per lead, as the threads wait for the last deal of a batch only once.
 
         purpose is a short tag describing *why* DDS was invoked (e.g. "play",
         "claimcheck", "lead", "bid"). It is folded into the timing label so the
         MODEL TIMING SUMMARY separates, say, card-play evaluations from claim
         checks at the same trick instead of lumping them into one opaque count.
         """
-        trick = self._trick_number(hands_pbn, current_trick)
+        trick = self._trick_number(hands_pbn, leads[:1] if leads else current_trick)
         label = f'dds_solve_t{trick:02d}_{purpose}' if purpose else f'dds_solve_t{trick:02d}'
         with ModelTimer.time_call(label, items=len(hands_pbn)):
             t0 = time.perf_counter()
-            results = self.solve_helper(strain_i, leader_i, current_trick, hands_pbn, solutions)
+            results = self.solve_helper(strain_i, leader_i, current_trick, hands_pbn, solutions, leads)
             elapsed_ms = (time.perf_counter() - t0) * 1000
 
         if DDSRecorder.enabled:
             DDSRecorder.record_solve(strain_i, leader_i, current_trick, hands_pbn,
-                                     solutions, purpose, trick, results, elapsed_ms)
+                                     solutions, purpose, trick, results, elapsed_ms, leads)
 
         return results
 
-    def solve_helper(self, strain_i, leader_i, current_trick, hands_pbn, solutions):
+    def solve_helper(self, strain_i, leader_i, current_trick, hands_pbn, solutions, leads=None):
         card_rank = [0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100, 0x0080, 0x0040, 0x0020, 0x0010, 0x0008, 0x0004]
 
         trump = (strain_i - 1) % 5
 
-        # The current trick is the same for every board in the batch.
+        # The current trick is the same for every board in the batch, except when comparing leads.
         trick_suit = [0, 0, 0]
         trick_rank = [0, 0, 0]
         for i in range(min(3, len(current_trick))):
@@ -279,17 +284,18 @@ class DDSolver:
             trick_rank[i] = 14 - current_trick[i] % 13
         trick_suit = tuple(trick_suit)
         trick_rank = tuple(trick_rank)
+        lead_cards = [(int(c) // 13, 14 - int(c) % 13) for c in leads] if leads else None
         dds_mode = self.dds_mode
 
         # Solve each board on the thread pool. solve_board_pbn releases the GIL
         # during the DDS search; each pool thread uses its own SolverContext.
-        def _solve_one(pbn):
+        def _solve_one(pbn, lead=None):
             return dds3.solve_board_pbn(
                 pbn,
                 trump=trump,
                 first=leader_i,
-                current_trick_suit=trick_suit,
-                current_trick_rank=trick_rank,
+                current_trick_suit=(lead[0], 0, 0) if lead else trick_suit,
+                current_trick_rank=(lead[1], 0, 0) if lead else trick_rank,
                 target=-1,
                 solutions=solutions,
                 mode=dds_mode,
@@ -299,7 +305,9 @@ class DDSolver:
         try:
             if self._bs is not None:
                 solved = self._bs_call(self._bs.solve_boards, hands_pbn, trump, leader_i,
-                                       trick_suit, trick_rank, solutions, dds_mode)
+                                       trick_suit, trick_rank, solutions, dds_mode, lead_cards)
+            elif lead_cards:
+                solved = list(self._pool.map(_solve_one, hands_pbn, itertools.islice(itertools.cycle(lead_cards), len(hands_pbn))))
             else:
                 solved = list(self._pool.map(_solve_one, hands_pbn))
         except Exception as e:

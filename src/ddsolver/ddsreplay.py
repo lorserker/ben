@@ -170,7 +170,7 @@ def replay_once(dds, calls, verify):
             t0 = time.perf_counter()
             result = dds.solve_helper(rec["strain_i"], rec["leader_i"],
                                       rec["current_trick"], rec["hands_pbn"],
-                                      rec["solutions"])
+                                      rec["solutions"], rec.get("leads"))
             elapsed = time.perf_counter() - t0
             boards = len(rec["hands_pbn"])
             purpose = rec.get("purpose") or "(none)"
