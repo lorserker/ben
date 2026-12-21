@@ -10,14 +10,24 @@ with its own networks, and adds a limit on TensorFlow's CPU threads.
   `S=0+,H=5+,D=0-6,C=0-6,HCP=0+,Total=0+,ART,TRF,F1 :: Transfer`. The ranges are for robots and
   describe the bidder's whole hand as shown so far; the text is for people. `/bid`, `/explain`
   and the Table Manager client send the same text. If you show explanations to people, show the
-  part after ` :: `.
+  part after ` :: `. The ranges hold, in this order:
+  - length in each suit, `HCP` and `Total` points
+  - WBF flags: `ART` when BBA alerts the call, `FG` / `F1` for forcing to game / one round, `BAL`,
+    and `TRF`, `SPL`, `CUE`, `NEG`, `PEN`, `T/O`, `INV`, `PRE`, `S/O`, `ASK`, `(R)`, `PUP` from
+    BBA's meaning of the call
+  - stoppers, `Stop_H=1`
+  - answers to an ace or keycard ask, e.g. `TQ=0,KC=2 OR KC=5 :: 2 or 5 keycards, no trump queen`
+  - `C=5+ OR D=5+` for a Michaels cue bid whose minor is not known yet
+- **The bidder reads forcing and game forcing from the flags**, and still understands the older
+  `Forcing` / `GF` texts.
 - **`/explain` explains every call of an auction, without a hand.** Each side's calls are read in
   that side's system (`ourSystem`, `theirSystem`). **Breaking change:** `seat` and `dealer` are
   required, and the answer is `{"calls": [{"explanation": "...", "alert": false}, ...]}`, one
   entry per call, instead of a single `explanation` and `Alert`. An illegal auction, a missing
   seat or dealer, or an unknown system is a `400`. `GET /` says `"explain": true`.
-- **Table Manager client**: the whole explanation is sent after `Alert.` or `Infos.` on each call,
-  also when it repeats the previous one. Incoming markers are read in any case and without a
+- **Table Manager client**: an alerted call is sent with `Alert.` and the whole explanation. With
+  `--sendinfo True` every other call gets `Infos.` and its explanation, also when it repeats the
+  previous one. Incoming markers are read in any case and without a
   space after them, as WBridge5 sends them.
 
 ## TensorFlow threads

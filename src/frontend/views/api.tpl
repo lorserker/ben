@@ -1018,7 +1018,13 @@
                     }
                 }
                 if (action == 'explain' || action == 'explain_auction') {
-                    explanation = `${data.explanation}`;
+                    if (action == 'explain') {
+                        // One entry per call of the auction; the button asks for the last one
+                        const last = (data.calls || []).slice(-1)[0];
+                        explanation = last ? (last.explanation || 'No explanation') + (last.alert ? ' (alert)' : '') : 'No bids to explain';
+                    } else {
+                        explanation = `${data.explanation}`;
+                    }
                     explanation = explanation.replace(/!S/g, '<span style="color: blue">&spades;</span>');
                     explanation = explanation.replace(/!H/g, '<span style="color: red">&hearts;</span>');
                     explanation = explanation.replace(/!D/g, '<span style="color: orange">&diams;</span>');
