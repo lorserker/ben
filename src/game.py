@@ -80,11 +80,12 @@ from colorama import Fore, Back, Style, init
 import gc
 import psutil
 from nn.opponents import Opponents
+from nn.tf_threads import configure_tf_threads
 
 import faulthandler
 faulthandler.enable()
 
-version = '0.9.0.8'
+version = '0.9.0.9'
 
 init()
 
@@ -1172,6 +1173,7 @@ async def main():
             from nn.models_tf2 import Models
            
     print("Config:", configfile)
+    configure_tf_threads(configuration)
     if opponentfile != "":
         # Override with information from opponent file
         print("Opponent:", opponentfile)

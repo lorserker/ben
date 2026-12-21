@@ -10,6 +10,7 @@ import scoring
 
 from objects import BidResp, CandidateBid
 from bidding import bidding
+import explanation as explanation_standard
 from collections import defaultdict
 
 from util import hand_to_str, calculate_seed, find_vuln_text, save_for_training, follow_suit
@@ -1041,7 +1042,7 @@ class BotBid:
                 print(f"{Fore.CYAN}BBA suggests: {bba_bid_resp.bid} Partners bid {auction[:-1]}: {explanation_partner_bid} {Fore.RESET}")
             
             if explanation_partner_bid:
-                if "Forcing" in explanation_partner_bid:
+                if explanation_standard.is_forcing(explanation_partner_bid):
                     # If the opponents bid we are no longer in a forcing situation
                     if auction[-1] == "PASS":
                         for candidate in candidates:
@@ -1054,7 +1055,7 @@ class BotBid:
                         if bidding.get_level(candidate.bid) > 6:
                                 candidate.explanation = "We are not allowed to bid grandslam"
                                 candidate.insta_score = -1
-                if "GF" in explanation_partner_bid:
+                if explanation_standard.is_game_forcing(explanation_partner_bid):
                     # If the opponents bid we are no longer in a forcing situation
                     if auction[-1] == "PASS" and auction[-2] not in ('X','XX'):
                         if not bidding.is_game_bid(auction):

@@ -96,6 +96,7 @@ logging.getLogger().setLevel(logging.CRITICAL)
 # Just disables the warnings
 import tensorflow as tf
 from nn.opponents import Opponents
+from nn.tf_threads import configure_tf_threads
 from systems import Systems, UnknownName, carding_description, apply_play_engine, play_engines, default_engine, ENGINES
 import copy
 
@@ -114,7 +115,7 @@ from claim import Claimer
 dealer_enum = {'N': 0, 'E': 1, 'S': 2, 'W': 3}
 from colorama import Fore, Back, Style, init
 
-version = '0.9.0.8'
+version = '0.9.0.9'
 init()
 
 def handle_exception(e):
@@ -578,6 +579,7 @@ except KeyError:
         from nn.models_tf2 import Models
 
 print("Config:", configfile)
+configure_tf_threads(configuration)
 if opponentfile != "":
     # Override with information from opponent file
     print("Opponent:", opponentfile)
@@ -1022,18 +1024,22 @@ def home():
         result["preferred"] = systems.preferred(event_type, request.args.get("opponents"), preferred_conf)
     # GET /samples: the worlds the sampler deals for a seat
     result["samples"] = True
+    # GET /explain: what each call of an auction means in each side's system, without a hand
+    result["explain"] = True
     # Seat Robot API parts BEN does not implement, stated rather than left out (a flag left out is read as
-    # false but flagged): who sits where, explanations without the alert marker, dummy progress, match start/end
+    # false but flagged): who sits where, explanations without the alert marker, dummy progress, match start/end,
+    # how BEN read each earlier call of the auction
     result["players"] = False
     result["manualAlerts"] = False
     result["dummyProgress"] = False
     result["match"] = False
+    result["readings"] = False
     return jsonify(result)
 
 
 def model_name(args=None):
     """The Seat Robot API's `model`: which engine, build and system answered, e.g.
-    "BENCB 0.9.0.8 BEN-21GF". The engine is the request's playEngine, else the server's default;
+    "BENCB 0.9.0.9 BEN-21GF". The engine is the request's playEngine, else the server's default;
     the system the request's ourSystem, else the server's default (the configuration's name when
     the server has no systems.conf)."""
     args = args if args is not None else {}
@@ -1657,36 +1663,65 @@ def cuebid():
     print(f'Request took {(time.time() - t_start):0.2f} seconds')       
     return json.dumps(result),200
 
+def explain_card(parameter):
+    """The BBA card (.bbsa path) that explains the calls of the side playing the system named in
+    the request's ourSystem or theirSystem; the server's own card when the name is left out.
+    A name this server does not know, or a system it has no card for, is a 400."""
+    default = models.bba_our_cc if parameter == "ourSystem" else models.bba_their_cc
+    name = (request.args.get(parameter) or "").strip()
+    if not systems:
+        if name:
+            raise BadRequest(f"Unknown {parameter} '{name}': this server plays only its own system")
+        return default
+    system = systems.systems.get(systems.resolve(name or systems.defaults.get(parameter, "")))
+    if system is None:
+        if not name:
+            return default
+        raise UnknownName(f"Unknown {parameter} '{name}'. This server knows: {', '.join(s.name for s in systems.systems.values() if s.cc)}")
+    if not system.cc:
+        raise BadRequest(f"{parameter} '{system.name}' has no convention card, so BEN cannot explain it")
+    return system.cc
+
+
 @app.route('/explain')
 def explain():
+    """Seat Robot API, GET /explain (draft): what each call of an auction means, without a hand.
+    The side of `seat` plays ourSystem, the other side theirSystem; each side's calls are
+    explained in that side's system. One entry per call, in order:
+    {"calls": [{"explanation": "...", "alert": false}, ...]}. The explanation is the same text
+    /bid sends, in the draft robot standard (`<ranges> :: <readable text>`, see explanation.py)."""
     t_start = time.time()
     from bba.BBA import BBABotBid
-    # First we extract the hands and seat
-    seat = request.args.get("seat")
-    # Vulnerability (absolute format: None, NS, EW, All/Both)
-    v = request.args.get("vul")
-    vuln = parse_vuln(v)
-    # This request's scoring, systems and carding, on a copy of the shared models
-    models = request_models()
-    mp = models.matchpoint
-    # And finally we deduct our position
+    seat = (request.args.get("seat") or "").strip().upper()
+    dealer = (request.args.get("dealer") or "").strip().upper()
+    if seat not in dealer_enum:
+        raise BadRequest(f"Missing or invalid seat '{request.args.get('seat') or ''}': one of N, E, S, W")
+    if dealer not in dealer_enum:
+        raise BadRequest(f"Missing or invalid dealer '{request.args.get('dealer') or ''}': one of N, E, S, W")
     position_i = dealer_enum[seat]
-    dealer = request.args.get("dealer")
     dealer_i = dealer_enum[dealer]
+    vuln = parse_vuln(request.args.get("vul"))
+    our_cc = explain_card("ourSystem")
+    their_cc = explain_card("theirSystem")
+
+    ctx = request.args.get("ctx") or ""
+    auction = create_auction(parse_ctx_to_bids(ctx), dealer_i)
+    so_far = auction[:dealer_i]
+    for call in auction[dealer_i:]:
+        if call not in bidding.BID2ID or bidding.BID2ID[call] < 2:
+            raise BadRequest(f"Illegal auction '{ctx}': unknown call '{call}'")
+        if bidding.auction_over(so_far) or not bidding.can_bid(call, so_far):
+            raise BadRequest(f"Illegal auction '{ctx}': {call} is not allowed after {' '.join(so_far[dealer_i:]) or 'the start'}")
+        so_far.append(call)
+
     if verbose:
-        print("models.bba_our_cc", models.bba_our_cc, "models.bba_their_cc", models.bba_their_cc)
-    bot = BBABotBid(models.bba_our_cc, models.bba_their_cc, position_i, "KJ53.KJ7.AT92.K5", vuln, dealer_i, mp, verbose)
-    ctx = request.args.get("ctx")
-    bids = parse_ctx_to_bids(ctx)
+        print("explain", seat, dealer, ctx, "our", our_cc, "their", their_cc)
+    # Without a hand: EPBot explains from the auction alone, but it needs some hand for the seat
+    bot = BBABotBid(our_cc, their_cc, position_i, "KJ53.KJ7.AT92.K5", vuln, dealer_i, models.matchpoint, verbose)
+    calls = [{"explanation": text, "alert": as_bool(alert)} for text, alert in bot.explain_calls(auction)]
 
-    auction = create_auction(bids, dealer_i)
-
-    explanation, alert = bot.explain_last_bid(auction)
-    
-    result = {"explanation": explanation, "Alert": alert} # explaination
-    print(f'Request took {(time.time() - t_start):0.2f} seconds')       
-
-    return json.dumps(result)
+    print(f'Request took {(time.time() - t_start):0.2f} seconds')
+    return jsonify({"calls": calls})
 @app.route('/explain_auction')
 def explain_auction():
     t_start = time.time()

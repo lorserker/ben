@@ -17,6 +17,7 @@ parent_dir = os.path.join(script_dir, "../..")
 sys.path.append(parent_dir)
 from src.objects import BidResp
 from bidding import bidding
+import explanation as explanation_standard
 from colorama import Fore, Back, Style, init
 
 init()
@@ -647,31 +648,41 @@ class BBABotBid:
 
         # Now ask for the bid we want explained
         position = (no_bids - 1 + self.dealer) % 4
-        # Get information from Player(position) about the interpreted bid
-        meaning = self.players[self.position].get_info_meaning(position)
-        if meaning is None: meaning = ""
-        if meaning.strip() == "calculated bid": meaning = "Nat."
-        if meaning:
-            meaning = meaning[0].upper() + meaning[1:]
-        #if meaning.strip() == "bidable suit": meaning = ""
-        length = self.extract_lengths(position)
-        meaning = meaning + " -- " + "; ".join(length)
-
-        minhcp, maxhcp, gf, forcing_to, forcing, hcp = self.extract_hcp(position)
-        meaning = meaning + (";" + hcp if hcp else "")
-
-        bba_alert = self.players[self.position].get_info_alerting(position)
-        if bba_alert:
-            meaning += "; Artificial"
-        if gf:
-            meaning += "; GF"
-        elif forcing:
-            meaning += "; Forcing"
-        elif forcing_to and forcing_to > bidid and bidid > 4:
-                meaning += f"; Forcing" # to {bidding.ID2BID[forcing_to]}
+        last_call = next((bid for bid in reversed(auction) if bidding.BID2ID[bid] >= 2), None)
+        meaning, bba_alert = self.standard_explanation(position, bidding.BID2ID[last_call] if last_call else None)
         if self.verbose:
             print("explain_last_bid", meaning, bba_alert)
         return meaning, bba_alert
+
+    def standard_explanation(self, position, call_id):
+        """(explanation, alert) of the call EPBot has just been given or asked to interpret for
+        position, in the draft robot standard: `<ranges> :: <readable text>` (see explanation.py)."""
+        player = self.players[self.position]
+        alert = bool(player.get_info_alerting(position))
+        text = explanation_standard.from_bba(
+            player.get_info_meaning(position),
+            player.get_info_min_length(position),
+            player.get_info_max_length(position),
+            player.get_info_feature(position),
+            alert,
+            stoppers=player.get_info_stoppers(position),
+            call_id=call_id)
+        return text, alert
+
+    def explain_calls(self, auction):
+        """(explanation, alert) for every call of auction (PAD_START left out), each side's calls
+        read in that side's system: ours for self.position's side, theirs for the other."""
+        self.players[self.position].new_hand(self.position, _str_array(self.hand_str), self.dealer, self.bba_vul(self.vuln_nsew))
+        result = []
+        position = self.dealer
+        for call in auction:
+            call_id = bidding.BID2ID[call]
+            if call_id < 2:
+                continue
+            self.players[self.position].set_bid(position % 4, call_id - 2 if call_id < 5 else call_id)
+            result.append(self.standard_explanation(position % 4, call_id))
+            position += 1
+        return result
 
     # Define a Python function to find a bid
     def bid(self, auction):
@@ -700,28 +711,8 @@ class BBABotBid:
         if new_bid < 5:
             new_bid += 2
 
-        # Get information from Player(position) about the interpreted player
-        meaning = self.players[self.position].get_info_meaning(self.C_INTERPRETED)
-        if meaning is None: meaning = ""
-        if meaning.strip() == "calculated bid": meaning = "Nat."
-        if meaning:
-            meaning = meaning[0].upper() + meaning[1:]
-
-        length = self.extract_lengths(self.C_INTERPRETED)
-        meaning = meaning + " -- " + "; ".join(length)
-
-        minhcp, maxhcp, gf, forcing_to, forcing, hcp = self.extract_hcp(self.C_INTERPRETED)
-        meaning = meaning + (";" + hcp if hcp else "")
-
-        bba_alert = self.players[self.position].get_info_alerting(self.C_INTERPRETED)
-        if bba_alert:
-            meaning += "; Artificial"
-        if gf:
-            meaning += "; GF"
-        elif forcing:
-            meaning += "; Forcing"
-        elif forcing_to and forcing_to > new_bid and new_bid > 4:
-                meaning += f"; Forcing" # to {bidding.ID2BID[forcing_to]}
+        # What the interpreted call means, in the draft robot standard
+        meaning, bba_alert = self.standard_explanation(self.C_INTERPRETED, new_bid)
 
         if self.verbose:
             print(f"BBABid: {bidding.ID2BID[new_bid]}={meaning}")

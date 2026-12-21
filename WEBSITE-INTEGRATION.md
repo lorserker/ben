@@ -148,11 +148,15 @@ The response includes `bid`, `explanation`, `alert` (a JSON boolean; it was the 
 and (with `details=true`) `candidates`, `samples`, `hcp`, `shape`. Always
 include `explanation` in the UI for human review of the robot's calls.
 
-For an alert/description of a *human's* bid mid-auction, call:
+For an alert/description of a *human's* bid mid-auction, call `/explain` and take the last
+entry of `calls` (one entry per call, each `{ "explanation": "...", "alert": false }`):
 
 ```
 GET /explain?ctx=1N--2C&seat=N&dealer=N&vul=
 ```
+
+An explanation is `<ranges> :: <readable text>` (the draft robot standard). For people, show
+the part after ` :: `; the ranges before it are for robots.
 
 To list every bid the system would consider in a position (useful as a
 "hint" panel for the user):

@@ -148,7 +148,7 @@ the version. `DDS_MAX_THREADS` sets the solver's thread count without a conf fil
 small host, because inside a container every host core counts even when `--cpus` caps the container:
 
 ````
-$ docker run -d -p 8085:8085 -e DDS_MAX_THREADS=1 ghcr.io/lorserker/ben-cardbot:0.9.0.8
+$ docker run -d -p 8085:8085 -e DDS_MAX_THREADS=1 ghcr.io/lorserker/ben-cardbot:0.9.0.9
 ````
 
 Its settings are in [src/config/cardbot_api.conf](src/config/cardbot_api.conf); to change them, mount your own
@@ -223,6 +223,10 @@ Below is a list of features which aren't implemented in this engine yet, but you
 - [Bridge AI: How Neural Networks Learn to Bid](https://bridgewinners.com/article/view/bridge-ai-how-neural-networks-learn-to-bid/)
 - [Meet Ben, a Bridge AI with a Difference](https://greatbridgelinks.com/meet-ben-a-bridge-ai-with-a-difference/)
 
+## License
+
+BEN is licensed under the [GNU GPLv3](LICENSE). The model files in `models/` are covered by the same GPLv3 license as the code.
+
 ## How to cite
 
 ```
@@ -239,4 +243,4 @@ Below is a list of features which aren't implemented in this engine yet, but you
 On Mac i use python3 and pip3
 
 ## Discord
-You are welcome to join our Discord server "BEN the bridge engine" at https://discord.gg/xmAAgNSyHT 
+You are welcome to join our Discord server "Bridge Engine Development" at https://discord.gg/xmAAgNSyHT 

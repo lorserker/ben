@@ -29,6 +29,7 @@ COPY src/gameapi.py src/api_parse.py \
      src/sample.py src/sample_jit.py src/claim.py src/util.py src/conf.py \
      src/objects.py src/deck52.py src/binary.py src/carding.py \
      src/calculate.py src/cardscoring.py src/scoring.py src/systems.py src/version_check.py \
+     src/explanation.py \
      src/healthlog.py \
      /app/
 ADD src/bidding /app/bidding/

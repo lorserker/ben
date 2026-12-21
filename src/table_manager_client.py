@@ -64,8 +64,10 @@ import conf
 import datetime
 import pprint
 from objects import Card, CardResp, BidResp
+import explanation as explanation_standard
 from util import get_play_status, get_singleton, get_possible_cards
 from nn.opponents import Opponents
+from nn.tf_threads import configure_tf_threads
 
 from ddsolver.ddsrecorder import DDSRecorder
 from deck52 import card52to32, decode_card, get_trick_winner_i, hand_to_str
@@ -77,7 +79,7 @@ import gc
 import faulthandler
 faulthandler.enable()
 
-version = '0.9.0.8'
+version = '0.9.0.9'
 init()
 
 SEATS = ['North', 'East', 'South', 'West']
@@ -719,23 +721,22 @@ class TMClient:
             msg_bid = f'{SEATS[self.player_i]} doubles'
         elif bid == 'XX':
             msg_bid = f'{SEATS[self.player_i]} redoubles'
+        # The draft robot standard: "Alert." on an alerted call, "Infos." on every other call
+        # (when send_info is on), each followed by the whole explanation, which stands alone
         if bid_resp.alert:
-            msg_bid += ' Alert. ' + bid_resp.explanation
+            msg_bid += ' Alert. ' + (bid_resp.explanation or '')
             if bid_resp.who == "Rescue":
                 msg_bid += ' Rescue.'
             self.last_explanations = bid_resp.explanation
-        else:
-            if self.send_info:
-                if bid_resp.explanation:
-                    if bid_resp.explanation not in self.last_explanations:
-                        msg_bid += ' Infos. ' + bid_resp.explanation
-                        if bid_resp.who == "Rescue":
-                            msg_bid += ' Rescue.'
-                        self.last_explanations = bid_resp.explanation
-                    else:
-                        if bid_resp.who == "Rescue":
-                            msg_bid += ' Infos. Rescue.'
-            
+        elif self.send_info:
+            if bid_resp.explanation:
+                msg_bid += ' Infos. ' + bid_resp.explanation
+                if bid_resp.who == "Rescue":
+                    msg_bid += ' Rescue.'
+                self.last_explanations = bid_resp.explanation
+            elif bid_resp.who == "Rescue":
+                msg_bid += ' Infos. Rescue.'
+
         await self.send_message(msg_bid)
 
     async def receive_card_play_for(self, player_i, trick_i):
@@ -798,20 +799,9 @@ class TMClient:
         else:
             bid = bid_resp_parts[1].upper()
 
-        explanation = None
-        alert = False
-        # Check for the presence of "Alert." or "Infos."
-        if "Alert." in bid_resp_parts:
-            # Find the index of "Alert."
-            index = bid_resp_parts.index("Alert.")
-            # Get all parts after "Alert."
-            explanation = ' '.join(bid_resp_parts[index + 1:])
-            alert = True
-        elif "Infos." in bid_resp_parts:
-            # Find the index of "Infos."
-            index = bid_resp_parts.index("Infos.")
-            # Get all parts after "Infos."
-            explanation = ' '.join(bid_resp_parts[index + 1:])
+        # The text after "Alert." or "Infos.", in any case and with or without a space after it
+        # (WBridge5 sends "Infos.C=0-8,...")
+        alert, explanation = explanation_standard.from_table_manager(bid_resp)
 
         return {
             'PASSES': 'PASS',
@@ -1101,6 +1091,7 @@ async def main():
             from nn.models_tf2 import Models
 
     print("Config:", configfile)
+    configure_tf_threads(configuration)
     if opponentfile != "":
         # Override with information from opponent file
         print("Opponent:", opponentfile)

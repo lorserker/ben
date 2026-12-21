@@ -113,8 +113,8 @@ Returns the systems and cardings a request may name, and what the server plays w
 ```json
 {
   "name": "BEN 21GF",
-  "engine": "BEN", "version": "0.9.0.8",
-  "default_model": "BEN 0.9.0.8 BEN-21GF",
+  "engine": "BEN", "version": "0.9.0.9",
+  "default_model": "BEN 0.9.0.9 BEN-21GF",
   "cc": true, "carding": true,
   "playsSystems": ["BEN-21GF", "GIB-BBO", "SAYC"],
   "readsSystems": ["BEN-21GF", "GIB-BBO", "SAYC", "Brill", "GIB-21GF", "MortyAI", "Jethro", "Tenace",
@@ -143,7 +143,7 @@ A server started with `--config config/BENCB.conf` plays `BENCB` by default: GIB
 
 `default_model` is the `model` that `/bid`, `/lead` and `/play` answers carry: the play engine, BEN's
 version and the system played, each the request's choice or else the default
-(`BENCB 0.9.0.8 GIB-BBO` for `playEngine=BENCB&ourSystem=21GF-GIB`). `cc`, `carding` and `samples` say that the requests below are served.
+(`BENCB 0.9.0.9 GIB-BBO` for `playEngine=BENCB&ourSystem=21GF-GIB`). `cc`, `carding` and `samples` say that the requests below are served.
 
 **The session (`preferred`).** A caller may name the session it is about to play:
 `/?eventType=daily|match&event=...&partner=...&opponents=...`. The answer is then the same, plus
@@ -353,7 +353,7 @@ sampler (as `/play` would roll out) for play. Nothing is played.
 {
   "position": "bid", "seat": "N", "requested": 20, "count": 20,
   "samples": [ { "deal": "N:AKQ5.KJ4.A73.K82 T98x.Q7x.Jxx.QJx ...", "weight": 0.97 } ],
-  "model": "BEN 0.9.0.8 BEN-21GF"
+  "model": "BEN 0.9.0.9 BEN-21GF"
 }
 ```
 
@@ -463,20 +463,40 @@ Predicts the likely contract given two hands (for partnership simulation).
 
 ---
 
-### `/explain` - Explain a Bid
+### `/explain` - Explain an Auction Without a Hand
 
-Returns explanation for a specific bid in context.
+What each call of an auction means, each side's calls in that side's system (Seat Robot API
+draft; `GET /` says `"explain": true`).
 
 **Parameters:**
 
 | Parameter | Required | Description |
 |-----------|----------|-------------|
-| `ctx` | Yes | Auction up to and including the bid to explain |
+| `seat` | Yes | The seat whose side plays `ourSystem` (N, E, S, W) |
+| `dealer` | Yes | Dealer (N, E, S, W) |
+| `ctx` | No | The auction, as on `/bid` (`--` pass, `Db` double, `Rd` redouble); empty gives no calls |
+| `vul` | No | Vulnerability, as on `/bid` |
+| `ourSystem`, `theirSystem` | No | System names from `GET /`; the server's defaults if missing |
 
 **Example Request:**
 ```
-GET /explain?ctx=1N--2C
+GET /explain?seat=E&dealer=N&vul=None&ctx=1NDb&ourSystem=SAYC&theirSystem=GIB-BBO
 ```
+
+**Example Response:** one entry per call, in the order of the auction
+```json
+{ "calls": [
+  { "explanation": "S=2-5,H=2-5,D=2-5,C=2-5,HCP=15-17,Total=15+,BAL :: NT style", "alert": false },
+  { "explanation": "S=0+,H=0+,D=0+,C=0+,HCP=11+,Total=11+,ART :: Multi-Landy, 4M-5m", "alert": true }
+] }
+```
+
+`explanation` is the same text `/bid` sends: the draft robot standard
+(<https://brill.aalborgdata.dk/explanation-standard.html>), `<ranges> :: <readable text>`. The
+ranges describe the bidder's whole hand as shown so far (all four suits, `HCP`, `Total`, then
+WBF flags such as `ART`, `TRF`, `F1`, `FG`, `BAL`, and `Stop_H=1`, `KC=0 OR KC=3`); the readable
+text is BBA's meaning of the call, left out with the ` :: ` when it has none. An illegal auction,
+a missing seat or dealer, or an unknown system is a `400` with an `error`.
 
 ---
 

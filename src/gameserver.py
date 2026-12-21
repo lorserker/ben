@@ -34,6 +34,7 @@ absl.logging.set_stderrthreshold(absl.logging.FATAL)
 
 import tensorflow as tf
 from nn.opponents import Opponents
+from nn.tf_threads import configure_tf_threads
 
 import time
 import datetime
@@ -64,7 +65,7 @@ import gc
 import psutil
 from nn.timing import ModelTimer
 
-version = '0.9.0.8'
+version = '0.9.0.9'
 init()
 
 # Check websockets version - 15.0+ removed path as handler argument
@@ -183,6 +184,7 @@ except KeyError:
         from nn.models_tf2 import Models
 
 print("Config:", configfile)
+configure_tf_threads(configuration)
 if opponentfile != "":
     # Override with information from opponent file
     print("Opponent:", opponentfile)
