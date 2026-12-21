@@ -85,7 +85,7 @@ from nn.tf_threads import configure_tf_threads
 import faulthandler
 faulthandler.enable()
 
-version = '0.9.0.9'
+version = '0.9.0.10'
 
 init()
 

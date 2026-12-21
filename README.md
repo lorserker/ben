@@ -148,7 +148,7 @@ the version. `DDS_MAX_THREADS` sets the solver's thread count without a conf fil
 small host, because inside a container every host core counts even when `--cpus` caps the container:
 
 ````
-$ docker run -d -p 8085:8085 -e DDS_MAX_THREADS=1 ghcr.io/lorserker/ben-cardbot:0.9.0.9
+$ docker run -d -p 8085:8085 -e DDS_MAX_THREADS=1 ghcr.io/lorserker/ben-cardbot:0.9.0.10
 ````
 
 Its settings are in [src/config/cardbot_api.conf](src/config/cardbot_api.conf); to change them, mount your own

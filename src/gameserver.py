@@ -65,7 +65,7 @@ import gc
 import psutil
 from nn.timing import ModelTimer
 
-version = '0.9.0.9'
+version = '0.9.0.10'
 init()
 
 # Check websockets version - 15.0+ removed path as handler argument

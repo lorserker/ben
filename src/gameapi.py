@@ -115,7 +115,7 @@ from claim import Claimer
 dealer_enum = {'N': 0, 'E': 1, 'S': 2, 'W': 3}
 from colorama import Fore, Back, Style, init
 
-version = '0.9.0.9'
+version = '0.9.0.10'
 init()
 
 def handle_exception(e):
@@ -1040,7 +1040,7 @@ def home():
 
 def model_name(args=None):
     """The Seat Robot API's `model`: which engine, build and system answered, e.g.
-    "BENCB 0.9.0.9 BEN-21GF". The engine is the request's playEngine, else the server's default;
+    "BENCB 0.9.0.10 BEN-21GF". The engine is the request's playEngine, else the server's default;
     the system the request's ourSystem, else the server's default (the configuration's name when
     the server has no systems.conf)."""
     args = args if args is not None else {}
