@@ -45,6 +45,14 @@ def ask(url, t, r: Replay, objective):
         q = dict(seat=decl, hand=hand_str(r.H0[decl]))
     else:
         q = dict(seat=seat, hand=hand_str(r.H0[seat]))
+    # The opponents' explanations of their calls (Seat API "meanings", index-aligned with ctx; our
+    # side's entries blank): an explanation in the problem, e.g. P63's natural 2H over 1NT.
+    order = "NESW"
+    asked_ns = q["seat"] in "NS"
+    meanings = [(t.get("explanations") or {}).get(i, "")
+                if (order[(order.index(t["dealer"]) + i) % 4] in "NS") != asked_ns else ""
+                for i in range(len(t["auction"]))]
+    if any(meanings): q["meanings"] = json.dumps(meanings)
     q.update(ctx=seat_api_ctx(t["auction"]), dealer=t["dealer"], vul=t["vul"],
              matchtype="MP" if t["scoring"] == "MP" else "IMP", board=str(t["board"]), event="Kantar")
     if not lead:
