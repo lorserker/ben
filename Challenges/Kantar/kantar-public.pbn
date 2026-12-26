@@ -2280,13 +2280,14 @@ HA HQ H6 -
 [Goal "make"]
 [Need "9"]
 [Auction "S"]
-1N 2H 3N P
+1N 2H =1= 3N P
 P P
+[Note "1:6+ hearts, 10-17 HCP"]
 [Play "W"]
 HT H2 HJ -
 *
 {Kantar's line, in brief: Duck the HJ: West has a six-card suit and both aces, so if East has no more hearts you can knock out both aces before West sets up the hearts.}
-{Annotation: Dummy's low heart is the H2.}
+{Annotation: Dummy's low heart is the H2. West's 2H is natural, as Kantar's text has it (a six-card suit); the explanation is ours, sent as the opponents' meaning (Brill's own system would read 2H over 1NT as Cappelletti).}
 
 [Event "Kantar Test Your Play"]
 [Site "kantarbridge.com, archived 2019-09-14 at web.archive.org"]

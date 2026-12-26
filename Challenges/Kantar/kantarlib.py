@@ -214,7 +214,8 @@ def load_test_repo():
                         "deal": p["deal"], "dealer": a["dealer"], "vul": a.get("vul", "None"),
                         "scoring": a.get("scoring", "IMP"), "auction": a["auction"], "contract": a["contract"],
                         "hero": a["hero"], "played": played, "answer": answer, "goal": a.get("goal", "make"),
-                        "need": a["need"], "first": not suf})
+                        "need": a["need"], "first": not suf,
+                        "explanations": {int(k): v for k, v in (a.get("explanations") or {}).items()}})
     return out
 
 
@@ -231,12 +232,22 @@ def read_pbn_games(path):
         if m:
             k, v = m.groups()
             if k == "Event" or g is None:
-                g = {"_auction": [], "_play": []}; games.append(g)
+                g = {"_auction": [], "_play": [], "_marks": {}, "_notes": {}}; games.append(g)
+            if k == "Note":
+                nm = re.match(r"^(\d+):(.*)$", v)
+                if nm: g["_notes"][nm.group(1)] = nm.group(2)
+                continue
             g[k] = v
             section = {"Auction": "_auction", "Play": "_play"}.get(k)
             continue
         if section == "_auction":
-            g["_auction"] += [t for t in line.split() if not t.startswith("=") and t != "*"]
+            for t in line.split():
+                if t == "*" or t == "+": continue
+                nm = re.match(r"^=(\d+)=$", t)
+                if nm:
+                    if g["_auction"]: g["_marks"][len(g["_auction"]) - 1] = nm.group(1)
+                    continue
+                g["_auction"].append(t)
         elif section == "_play":
             g["_play"].append(line)
     return games
@@ -274,5 +285,6 @@ def load_test_pbn(path):
                     "deal": g["Deal"], "dealer": g["Dealer"], "vul": g.get("Vulnerable", "None").replace("Both", "All"),
                     "scoring": g.get("Scoring", "IMP"), "auction": auction, "contract": g["Contract"],
                     "hero": g["Hero"], "played": played, "answer": g.get("Answer", "").split(),
-                    "goal": g.get("Goal", "make"), "need": int(g["Need"]), "first": point == "1"})
+                    "goal": g.get("Goal", "make"), "need": int(g["Need"]), "first": point == "1",
+                    "explanations": {i: g["_notes"][n] for i, n in g["_marks"].items() if n in g["_notes"]}})
     return out
