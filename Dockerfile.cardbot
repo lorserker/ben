@@ -21,7 +21,7 @@ COPY src/cardbot_api.py src/api_parse.py src/binary.py src/deck52.py src/scoring
 ADD src/bidding /app/bidding/
 ADD src/cardbot /app/cardbot/
 ADD src/ddsolver /app/ddsolver/
-COPY src/nn/__init__.py src/nn/timing.py src/nn/onnx_config.py src/nn/bidder_onnx.py src/nn/bid_info_onnx.py /app/nn/
+COPY src/nn/__init__.py src/nn/timing.py src/nn/onnx_config.py src/nn/bidder_onnx.py src/nn/bid_info_onnx.py src/nn/shape_patterns.py /app/nn/
 COPY src/config/cardbot_api.conf /app/config/
 
 # Networks: cardbot v3 and BEN-21GF's bidder and bidding info, all ONNX
