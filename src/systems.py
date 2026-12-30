@@ -188,8 +188,9 @@ class Systems:
         systems = {}
         for name in conf.sections():
             section = conf[name]
-            cc = os.path.join(base_path, section['cc'])
-            if not os.path.isfile(cc):
+            # A system BBA has no card for (a strong pass) has no cc: its calls are not explained
+            cc = os.path.join(base_path, section['cc']) if section.get('cc') else None
+            if cc and not os.path.isfile(cc):
                 raise FileNotFoundError(f"System {name}: convention card not found: {cc}")
             plays = section.getboolean('plays', fallback=False)
             bidder_model = load_model(section['bidder'], lambda p: Bidder('bidder', p, alert_supported=alert_supported))
@@ -204,7 +205,7 @@ class Systems:
         # The names of what the server plays when a request does not say
         def find(path, cc):
             for system in systems.values():
-                if system.bidder_model is loaded.get(key(path)) and key(system.cc) == key(cc or ''):
+                if system.bidder_model is loaded.get(key(path)) and key(system.cc or '') == key(cc or ''):
                     return system.name
             return None
         defaults = {
@@ -309,11 +310,17 @@ class Systems:
             request_models.bidder_model = system.bidder_model
             request_models.binfo_model = system.info_model
             request_models.bba_our_cc = system.cc
+            if not system.cc:
+                # No card for our calls, so BBA can't take part
+                request_models.use_bba = False
+                request_models.consult_bba = False
+                request_models.use_bba_to_count_aces = False
         if requested["theirSystem"]:
             system = self._system("theirSystem", requested["theirSystem"], must_play=False)
             request_models.opponent_model = system.bidder_model
             request_models.opponent_binfo_model = system.info_model
-            request_models.bba_their_cc = system.cc
+            if system.cc:   # else BBA keeps reading them with the server's own card
+                request_models.bba_their_cc = system.cc
         for parameter in ("ourCarding", "theirCarding"):
             name = requested[parameter]
             if name and name not in CARDINGS and name not in self.systems:

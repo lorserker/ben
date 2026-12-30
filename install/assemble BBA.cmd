@@ -46,6 +46,7 @@ robocopy ..\src\config "BBA\config" BEN-Acol.conf
 robocopy ..\src\config "BBA\config" BENCB.conf
 robocopy ..\src\config "BBA\config" BEN-Sayc.conf
 robocopy ..\src\config "BBA\config" GIB-BBO.conf
+robocopy ..\src\config "BBA\config" Muppet.conf
 
 robocopy ..\src\config\Robots "BBA\config" BlueChip-Sayc.conf
 robocopy ..\src\config\Robots "BBA\config" Brill-21GF.conf
@@ -64,7 +65,7 @@ robocopy ..\models\TF2Models "BBA\models\TF2Models" /E decl_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E BEN-*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Blue*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E Brill-21GF-*
-robocopy ..\models\TF2Models "BBA\models\TF2Models" /E binfo-WJ_* binfo-meckwell_* binfo-brl_*
+robocopy ..\models\TF2Models "BBA\models\TF2Models" /E binfo-WJ_* binfo-meckwell_* *-brl_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E *-acol_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E *-pidgin_*
 robocopy ..\models\TF2Models "BBA\models\TF2Models" /E GIB-*

@@ -22,8 +22,18 @@ from cardbot.role import cardbot_role
 import itertools
 import sample_jit
 import re
+from nn.shape_patterns import SHAPE_PATTERNS, N_PATTERNS, pattern_index
 
 init()
+
+# log(n!) for n = 0..13
+LOG_FACTORIAL = np.array([math.lgamma(n + 1) for n in range(14)])
+
+
+def shape_keys(shapes):
+    """One integer per shape combination (..., 3, 4): the lengths of LHO and partner (RHO has the rest)."""
+    s = np.asarray(shapes, dtype=np.int64)
+    return (s[..., :2, :].reshape(s.shape[:-2] + (8,)) * (14 ** np.arange(8, dtype=np.int64))).sum(axis=-1)
 
 np.set_printoptions(precision=3, suppress=True, linewidth=220, threshold=np.inf)
 
@@ -114,7 +124,8 @@ class Sample:
     def __init__(self, lead_accept_threshold, lead_accept_threshold_suit, lead_accept_threshold_honors, lead_accept_threshold_partner_trust, bidding_threshold_sampling, play_accept_threshold_opponents, play_accept_threshold_declarer, play_accept_threshold_partner, min_play_accept_threshold_samples, bid_accept_play_threshold, 
                  bid_accept_threshold_bidding, bid_extend_play_threshold, sample_hands_auction, min_sample_hands_auction, sample_boards_for_auction, sample_boards_for_auction_step, warn_to_few_samples, increase_for_bid_count, sample_boards_for_auction_opening_lead, 
                  sample_hands_opening_lead, sample_hands_play, min_sample_hands_play, min_sample_hands_play_bad, sample_boards_for_play, max_unknown_cards_for_sampling, use_biddinginfo, check_remaining_cards, check_discard, use_distance, no_samples_when_no_search, exclude_samples, no_biddingqualitycheck_after_bid_count, 
-                 hcp_reduction_factor, shp_reduction_factor, sample_previous_round_if_needed, verbose, shared_cache_mb=32, max_sampling_seconds=0):
+                 hcp_reduction_factor, shp_reduction_factor, sample_previous_round_if_needed, verbose, shared_cache_mb=32, max_sampling_seconds=0, shape_pattern_share=0.0, shape_pattern_min_pool=50, shape_pattern_mix=True, belief_share=0.5,
+                 belief_weighting=True, belief_defensive=0.1, belief_weight_quantile=0.97, shape_honours='guided'):
         self.max_sampling_seconds = max_sampling_seconds
         self.lead_accept_threshold = lead_accept_threshold
         self.lead_accept_threshold_suit = lead_accept_threshold_suit
@@ -151,6 +162,34 @@ class Sample:
         self.hcp_reduction_factor = hcp_reduction_factor
         self.shp_reduction_factor = shp_reduction_factor
         self.sample_previous_round_if_needed = sample_previous_round_if_needed
+        # From the second sampling round on, this share of the auction samples copies the shape
+        # (all three hidden hands, all four suits) of a deal the bidding check accepted in an earlier
+        # round. Bidding info only gives an average length per suit, which cannot describe an OR
+        # (Michaels: 5 spades and 5 in one of the minors), so few guided deals fit such auctions.
+        # 0 switches it off.
+        self.shape_pattern_share = min(max(shape_pattern_share, 0.0), 1.0)
+        # Accepted deals needed before shapes are copied: a small pool makes the samples repeat a few shapes
+        self.shape_pattern_min_pool = shape_pattern_min_pool
+        # Combine the shape of one hidden hand from one accepted deal with another hand's from another deal
+        self.shape_pattern_mix = shape_pattern_mix
+        # When the bidding info model is a belief model (it also gives a distribution over the 560
+        # shapes of each hidden hand), this share of the auction samples gets its three shapes
+        # drawn from those distributions, together, so they fit the cards we do not hold. Unlike
+        # the average lengths, a distribution can describe an OR. No effect with a plain model.
+        self.belief_share = min(max(belief_share, 0.0), 1.0)
+        # The bidding check only accepts or rejects, so deals drawn from the belief model keep its
+        # view: shapes it thinks unlikely stay rare even where the bidding check accepts them.
+        # belief_weighting corrects that: belief_defensive of the shapes are drawn as in random
+        # deals, and an accepted deal is kept with a chance that follows (chance of its shapes in
+        # random deals) / (chance they were drawn with), the cap being the belief_weight_quantile
+        # of those weights in the round. Then all deals of the auction are belief deals.
+        self.belief_weighting = belief_weighting
+        self.belief_defensive = min(max(belief_defensive, 0.0), 1.0)
+        self.belief_weight_quantile = min(max(belief_weight_quantile, 0.0), 1.0)
+        # How deals with given suit lengths (copied shapes, belief shapes) get their honours:
+        # 'guided' weights aces and kings by the expected hcp of each hand like the guided dealing,
+        # 'uniform' deals them at random, 'all' weights all honours (strongest, pulls the hcp up)
+        self.shape_honours = shape_honours
 
         self.verbose = verbose
         # Shared by the copies for_request makes; None when switched off
@@ -158,6 +197,7 @@ class Sample:
         self._row_cache = {}
         self._row_cache_bytes = 0
         self._order_stats = {}
+        self._belief_cache = {}
 
     # Bytes (keys and results) kept in the per-board cache before it is emptied
     ROW_CACHE_MAX_BYTES = 512 * 1024 * 1024
@@ -168,6 +208,7 @@ class Sample:
         self._row_cache = {}
         self._row_cache_bytes = 0
         self._order_stats = {}
+        self._belief_cache = {}
 
     def for_request(self):
         """A copy for one request, with its own settings and per-board cache, so concurrent
@@ -266,10 +307,23 @@ class Sample:
         shared_cache_mb = conf.getint('sampling', 'shared_cache_mb', fallback=32)
         max_sampling_seconds = conf.getfloat('sampling', 'max_sampling_seconds', fallback=0)
         sample_previous_round_if_needed = conf.getboolean('sampling', 'sample_previous_round_if_needed', fallback=False)        
+        # shape_pattern switches the copied shapes on; shape_pattern_share is the share of the deals then
+        shape_pattern = conf.getboolean('sampling', 'shape_pattern', fallback=False)
+        shape_pattern_share = conf.getfloat('sampling', 'shape_pattern_share', fallback=0.5) if shape_pattern else 0.0
+        shape_pattern_min_pool = conf.getint('sampling', 'shape_pattern_min_pool', fallback=50)
+        shape_pattern_mix = conf.getboolean('sampling', 'shape_pattern_mix', fallback=True)
+        belief_share = conf.getfloat('sampling', 'belief_share', fallback=0.5)
+        belief_weighting = conf.getboolean('sampling', 'belief_weighting', fallback=True)
+        belief_defensive = conf.getfloat('sampling', 'belief_defensive', fallback=0.1)
+        belief_weight_quantile = conf.getfloat('sampling', 'belief_weight_quantile', fallback=0.97)
+        shape_honours = conf.get('sampling', 'shape_honours', fallback='guided')
         return cls(lead_accept_threshold, lead_accept_threshold_suit, lead_accept_threshold_honors, lead_accept_threshold_partner_trust, bidding_threshold_sampling, play_accept_threshold_opponents, play_accept_threshold_declarer, play_accept_threshold_partner, min_play_accept_threshold_samples, 
                    bid_accept_play_threshold, bid_accept_threshold_bidding, bid_extend_play_threshold, sample_hands_auction, min_sample_hands_auction, sample_boards_for_auction, sample_boards_for_auction_step, warn_to_few_samples, increase_for_bid_count, 
                    sample_boards_for_auction_opening_lead, sample_hands_opening_lead, sample_hands_play, min_sample_hands_play, min_sample_hands_play_bad, sample_boards_for_play, max_unknown_cards_for_sampling, use_biddinginfo, check_remaining_cards, check_discard, use_distance, no_samples_when_no_search, 
-                   exclude_samples, no_biddingquality_after_bid_count, hcp_reduction_factor, shp_reduction_factor, sample_previous_round_if_needed, verbose, shared_cache_mb, max_sampling_seconds)
+                   exclude_samples, no_biddingquality_after_bid_count, hcp_reduction_factor, shp_reduction_factor, sample_previous_round_if_needed, verbose, shared_cache_mb, max_sampling_seconds,
+                   shape_pattern_share=shape_pattern_share, shape_pattern_min_pool=shape_pattern_min_pool, shape_pattern_mix=shape_pattern_mix,
+                   belief_share=belief_share, belief_weighting=belief_weighting, belief_defensive=belief_defensive,
+                   belief_weight_quantile=belief_weight_quantile, shape_honours=shape_honours)
 
     @property
     def sample_hands_auction(self):
@@ -307,8 +361,16 @@ class Sample:
         p_hcp, p_shp = None, None
         step = self.sample_boards_for_auction_step
         extend_samples = False
+        shape_pool = []
         while samplings < sample_boards_for_auction and current_count <= needed_samples:
-            new_samples, new_sorted_scores, p_hcp, p_shp, new_quality = self.sample_cards_auction(auction_so_far, turn_to_bid, hand_str, vuln, step, rng, models, p_hcp, p_shp, aceking, extend_samples, self.verbose and current_count == 0)
+            # Accepted shapes from the earlier rounds, only passed on when there are any
+            pool_arg = {'shape_pool': np.concatenate(shape_pool, axis=0)} if shape_pool else {}
+            new_samples, new_sorted_scores, p_hcp, p_shp, new_quality = self.sample_cards_auction(auction_so_far, turn_to_bid, hand_str, vuln, step, rng, models, p_hcp, p_shp, aceking, extend_samples, self.verbose and current_count == 0, **pool_arg)
+            if getattr(self, 'shape_pattern_share', 0) > 0 and new_samples.shape[0] > 0:
+                # Only the deals that passed the bidding check (an extended step adds weaker ones)
+                passed = new_samples[:len(new_sorted_scores)][np.asarray(new_sorted_scores) >= self.bidding_threshold_sampling]
+                if passed.shape[0] > 0:
+                    shape_pool.append(passed.reshape(passed.shape[0], 3, 4, -1).sum(axis=3))
             current_count += new_samples.shape[0]
             quality += new_quality * new_samples.shape[0]
             # Accumulate the samples and scores
@@ -386,7 +448,130 @@ class Sample:
 
         return accepted_samples, sorted_scores, p_hcp, p_shp, quality, samplings
 
-    def sample_cards_vec(self, n_samples, c_hcp, c_shp, my_hand, rng, aceking, n_cards=32):
+    def sample_cards_vec(self, n_samples, c_hcp, c_shp, my_hand, rng, aceking, n_cards=32, shape_pool=None, belief=None):
+        """n_samples deals (samples, 3, n_cards) of the hidden hands LHO, partner, RHO. belief (from
+        belief_shapes) deals belief_share of them with shapes drawn from it, all of them when the
+        accepted belief deals are weighted (the weights are only known for belief deals)."""
+        n_belief = 0
+        if belief is not None and self.belief_share > 0:
+            n_belief = n_samples if self.belief_weighting else min(n_samples, int(round(n_samples * self.belief_share)))
+        if n_belief <= 0:
+            return self._sample_cards_vec_pool(n_samples, c_hcp, c_shp, my_hand, rng, aceking, n_cards, shape_pool)
+        believed = self.sample_cards_belief(n_belief, belief, c_hcp, my_hand, rng, aceking, n_cards)
+        if self.verbose:
+            print(f"belief: {believed.shape[0]} deals with shapes from the belief model ({len(belief['proposal'])} possible shape combinations, weighting {self.belief_weighting})")
+        if n_belief >= n_samples:
+            return believed
+        rest = self._sample_cards_vec_pool(n_samples - n_belief, c_hcp, c_shp, my_hand, rng, aceking, n_cards, shape_pool)
+        return np.concatenate([believed, rest], axis=0)
+
+    def _sample_cards_vec_pool(self, n_samples, c_hcp, c_shp, my_hand, rng, aceking, n_cards=32, shape_pool=None):
+        n_pattern = 0
+        if shape_pool is not None and len(shape_pool) >= max(1, self.shape_pattern_min_pool) and self.shape_pattern_share > 0 and n_samples > 1:
+            n_pattern = min(n_samples - 1, int(round(n_samples * self.shape_pattern_share)))
+        if n_pattern <= 0:
+            return self._sample_cards_vec_guided(n_samples, c_hcp, c_shp, my_hand, rng, aceking, n_cards)
+        guided = self._sample_cards_vec_guided(n_samples - n_pattern, c_hcp, c_shp, my_hand, rng, aceking, n_cards)
+        patterned = self.sample_cards_patterns(n_pattern, shape_pool, c_hcp, my_hand, rng, aceking, n_cards)
+        if self.verbose:
+            print(f"shape_pattern_share {self.shape_pattern_share}: {guided.shape[0]} guided + {patterned.shape[0]} from {len(shape_pool)} accepted shapes")
+        return np.concatenate([guided, patterned], axis=0)
+
+    def sample_cards_patterns(self, n_samples, shape_pool, c_hcp, my_hand, rng, aceking, n_cards=32):
+        """Deals (samples, 3, n_cards) whose hidden hands copy the suit lengths of a random row of
+        shape_pool (rows, 3, 4). Within those lengths the cards are dealt at random, the honours
+        weighted by the expected hcp (c_hcp) of each hand like the guided dealing."""
+        generate_samples = 2 * n_samples if len(aceking) > 0 else n_samples
+        slots = shape_pool[rng.integers(0, len(shape_pool), generate_samples)].astype(np.float64)
+        if self.shape_pattern_mix:
+            # One hand keeps its shape, one takes the shape of that hand in another accepted deal and
+            # the third gets the rest; where a suit would go negative the original row stays
+            other = shape_pool[rng.integers(0, len(shape_pool), generate_samples)]
+            rows_ = np.arange(generate_samples)
+            take = rng.integers(0, 3, generate_samples)
+            rest = (take + rng.integers(1, 3, generate_samples)) % 3
+            mixed = slots.copy()
+            mixed[rows_, rest] += mixed[rows_, take] - other[rows_, take]
+            mixed[rows_, take] = other[rows_, take]
+            ok = (mixed[rows_, rest] >= 0).all(axis=1)
+            slots[ok] = mixed[ok]
+        return self.deal_to_lengths(slots, n_samples, c_hcp, my_hand, rng, aceking, n_cards)
+
+    def sample_cards_belief(self, n_samples, belief, c_hcp, my_hand, rng, aceking, n_cards=32):
+        """Deals (samples, 3, n_cards) whose hidden hands have shapes drawn from belief['proposal']
+        over belief['shapes'] (k, 3, 4), see belief_shapes."""
+        shapes, proposal = belief['shapes'], belief['proposal']
+        generate_samples = 2 * n_samples if len(aceking) > 0 else n_samples
+        picked = rng.choice(len(proposal), size=generate_samples, p=proposal)
+        return self.deal_to_lengths(shapes[picked].astype(np.float64), n_samples, c_hcp, my_hand, rng, aceking, n_cards)
+
+    def belief_keep(self, samples, passed, belief, rng):
+        """Which of samples (rows, 3, n_cards), all dealt from belief['proposal'], to keep: the
+        deals that passed the bidding check are kept with a chance that follows the weight
+        (chance of their shapes in random deals) / (chance they were drawn with), so the kept
+        deals have the shapes the bidding check accepts from random deals. The cap is the
+        belief_weight_quantile of the weights of the passed deals. The others are all kept."""
+        keep = np.ones(samples.shape[0], dtype=bool)
+        if not passed.any():
+            return keep
+        L = samples.reshape(samples.shape[0], 3, 4, -1).sum(axis=3)
+        idx = np.searchsorted(belief['keys_sorted'], shape_keys(L))
+        idx = belief['order'][np.minimum(idx, len(belief['order']) - 1)]
+        weights = belief['prior'][idx] / belief['proposal'][idx]
+        cap = np.quantile(weights[passed], self.belief_weight_quantile) if passed.sum() >= 10 else weights[passed].max()
+        thin = passed & (rng.random(samples.shape[0]) * cap >= weights)
+        keep[thin] = False
+        return keep
+
+    def deal_to_lengths(self, slots, n_samples, c_hcp, my_hand, rng, aceking, n_cards=32):
+        """Deals the cards we do not hold so that hidden hand h gets slots[row, h, suit] cards in
+        each suit (slots (rows, 3, 4), float, every suit adding up to the unseen cards of it; it is
+        used up). The honours follow shape_honours: 'guided' weights aces and kings by the expected
+        hcp (c_hcp) of each hand like the guided dealing, 'uniform' deals at random, 'all' weights
+        every honour. With aceking there are 2 * n_samples rows, and the deals that fit it come first."""
+        cards_in_suit = n_cards // 4
+        deck = np.ones(n_cards, dtype=int)
+        for j in range(4):
+            deck[cards_in_suit * (j + 1) - 1] = 14 - cards_in_suit
+        unseen = np.sort(np.array(get_small_out_i(deck - my_hand), dtype=int))
+        generate_samples = slots.shape[0]
+        missing_hcp = 40 - binary.get_hcp(np.array([my_hand]))[0]
+        expected = np.zeros((generate_samples, 3)) + np.asarray(c_hcp, dtype=np.float64)
+        scale = float(np.sum(c_hcp)) / missing_hcp if missing_hcp > 0 else 0.0
+        if self.shape_honours == 'guided':
+            # As the guided dealing: aces and kings only, each one taking 3 * hcp_reduction_factor
+            scale *= self.hcp_reduction_factor
+        hands = np.zeros((generate_samples, 3, n_cards), dtype=int)
+        rows = np.arange(generate_samples)
+        for card in unseen:
+            suit, rank = divmod(int(card), cards_in_suit)
+            card_hcp = max(0, 4 - rank) if rank < cards_in_suit - 1 else 0
+            if self.shape_honours == 'uniform' or (self.shape_honours == 'guided' and rank > 1):
+                card_hcp = 0
+            elif self.shape_honours == 'guided' and card_hcp > 0:
+                card_hcp = 3
+            weights = slots[:, :, suit].copy()
+            if card_hcp > 0:
+                weights *= np.maximum(expected, 0) + 0.1
+            cumul = np.cumsum(weights, axis=1)
+            draw = rng.random(generate_samples) * cumul[:, -1]
+            receivers = np.minimum((draw[:, None] >= cumul).sum(axis=1), 2)
+            slots[rows, receivers, suit] -= 1
+            hands[rows, receivers, card] += 1
+            if card_hcp > 0:
+                expected[rows, receivers] -= card_hcp * scale
+        if len(aceking) == 0:
+            return hands
+        valid = self.validate_aces_kings_vec(hands, aceking, n_cards)
+        if valid is None:
+            valid = np.array([self.validate_aces_kings(h, aceking, n_cards) for h in hands], dtype=bool)
+        picked = np.flatnonzero(valid)[:n_samples]
+        if picked.shape[0] < n_samples:
+            # Too few honour-consistent deals: fill up with the others, as the guided dealing does
+            picked = np.concatenate([picked, np.flatnonzero(~valid)[:n_samples - picked.shape[0]]])
+        return hands[picked]
+
+    def _sample_cards_vec_guided(self, n_samples, c_hcp, c_shp, my_hand, rng, aceking, n_cards=32):
         #n_samples = 5
         if self.verbose:
             print("sample_cards_vec generating", n_samples, "Seed:", rng.bit_generator.state['state']['state'])
@@ -709,7 +894,75 @@ class Sample:
             print("Shape: ", c_shp)
 
         return c_hcp, c_shp
-    
+
+    @staticmethod
+    def predict_belief_patterns(A, models):
+        """Shape probabilities (batch, steps, 3, 560) for LHO, partner and RHO from the auction A,
+        or None without a belief model. Like predict_bidding_info LHO and RHO come from the
+        opponents' network when we have one; if that is a plain bidding info model, None."""
+        binfo_model = models.binfo_model
+        if not getattr(binfo_model, 'is_belief', False):
+            return None
+        patterns = np.array(binfo_model.pred_fun_belief(A)[2])
+        opponent_binfo_model = getattr(models, 'opponent_binfo_model', None)
+        if opponent_binfo_model is not None and opponent_binfo_model is not binfo_model:
+            if not getattr(opponent_binfo_model, 'is_belief', False):
+                return None
+            o_patterns = opponent_binfo_model.pred_fun_belief(A)[2]
+            patterns[..., [0, 2], :] = o_patterns[..., [0, 2], :]
+        return patterns
+
+    def belief_shapes(self, n_steps, auction, nesw_i, hand, vuln, models):
+        """The shape combinations of the three hidden hands that fit the cards we do not hold,
+        as a dict: shapes (k, 3, 4) int8; belief (k,), the product of the belief model's
+        probabilities of the three shapes, normalised; prior (k,), the chance in random deals;
+        proposal (k,), what the deals are drawn from (belief, mixed with prior when weighting);
+        keys_sorted and order to look a combination up (see shape_keys).
+        None without a belief model, when belief_share is 0 or when no combination is likely."""
+        if self.belief_share <= 0 or not getattr(models.binfo_model, 'is_belief', False):
+            return None
+        key = (tuple(auction), nesw_i, hand.tobytes(), tuple(vuln), id(models.binfo_model), id(getattr(models, 'opponent_binfo_model', None)))
+        if key in self._belief_cache:
+            return self._belief_cache[key]
+        A = binary.get_auction_binary_sampling(n_steps, auction, nesw_i, hand, vuln, models, models.n_cards_bidding)
+        patterns = self.predict_belief_patterns(A, models)
+        result = None
+        if patterns is not None:
+            p_lho, p_pard, p_rho = patterns.reshape((-1, n_steps, 3, N_PATTERNS))[0, -1].astype(np.float64)
+            # The cards of each suit we do not hold (the last slot of a suit counts its small cards)
+            unseen = 13 - hand.reshape(4, -1).sum(axis=1).astype(np.int16)
+            fits = (SHAPE_PATTERNS <= unseen).all(axis=1)
+            a = np.flatnonzero(fits & (p_lho > 0))
+            b = np.flatnonzero(fits & (p_pard > 0))
+            # Every pair of LHO and partner shapes; RHO gets the rest, which adds up to 13 by itself
+            rest = unseen - SHAPE_PATTERNS[a][:, None, :].astype(np.int16) - SHAPE_PATTERNS[b][None, :, :]
+            ok = (rest >= 0).all(axis=2)
+            ia, ib = np.nonzero(ok)
+            rest = rest[ia, ib]
+            weights = p_lho[a[ia]] * p_pard[b[ib]] * p_rho[pattern_index(rest)]
+            total = weights.sum()
+            if total > 0:
+                shapes = np.stack([SHAPE_PATTERNS[a[ia]], SHAPE_PATTERNS[b[ib]], rest.astype(np.int8)], axis=1)
+                belief = weights / total
+                # The chance of each combination in random deals: per suit, the ways to split its
+                # unseen cards into these three lengths
+                log_ways = (LOG_FACTORIAL[unseen].sum() - LOG_FACTORIAL[shapes.astype(np.int64)].sum(axis=(1, 2)))
+                prior = np.exp(log_ways - log_ways.max())
+                prior /= prior.sum()
+                proposal = belief
+                if self.belief_weighting:
+                    proposal = (1 - self.belief_defensive) * belief + self.belief_defensive * prior
+                keys = shape_keys(shapes)
+                order = np.argsort(keys)
+                result = {'shapes': shapes, 'belief': belief, 'prior': prior, 'proposal': proposal,
+                          'keys_sorted': keys[order], 'order': order}
+                if self.verbose:
+                    top = np.argsort(-weights)[:3]
+                    print("Belief shapes LHO/partner/RHO, most likely:",
+                          ", ".join(f"{'/'.join('-'.join(map(str, s)) for s in shapes[i])} {weights[i] / total:.3f}" for i in top))
+        self._belief_cache[key] = result
+        return result
+
     def process_bidding(self, player, lho_pard_rho, min_scores_lho, min_scores_partner, min_scores_rho, 
                     auction, nesw_i, hand, vuln, models, index, actual_bids, n_steps, size, model, verbose):
         position = player["position"]
@@ -790,7 +1043,7 @@ class Sample:
                 min_scores = np.minimum(min_scores, sample_bids[:, i, actual_bids[i]])
         return min_scores
 
-    def sample_cards_auction(self, auction, nesw_i, hand_str, vuln, n_samples, rng, models, old_c_hcp, old_c_shp, aceking, extend_samples = True, verbose = False):
+    def sample_cards_auction(self, auction, nesw_i, hand_str, vuln, n_samples, rng, models, old_c_hcp, old_c_shp, aceking, extend_samples = True, verbose = False, shape_pool=None):
         hand = binary.parse_hand_f(models.n_cards_bidding)(hand_str)
         n_steps = binary.calculate_step_bidding_info(auction)
         bids = 4 if models.model_version >= 2 else 3
@@ -810,7 +1063,8 @@ class Sample:
             c_hcp = old_c_hcp
             c_shp = old_c_shp
 
-        lho_pard_rho = self.sample_cards_vec(n_samples, c_hcp, c_shp, hand.reshape(models.n_cards_bidding), rng, aceking, models.n_cards_bidding)
+        belief = self.belief_shapes(n_steps, auction, nesw_i, hand, vuln, models)
+        lho_pard_rho = self.sample_cards_vec(n_samples, c_hcp, c_shp, hand.reshape(models.n_cards_bidding), rng, aceking, models.n_cards_bidding, shape_pool, belief)
 
         # Consider saving the generated boards, and add the result from previous sampling to this output
         n_samples = lho_pard_rho.shape[0]
@@ -917,6 +1171,14 @@ class Sample:
         if verbose:
             print("Samples after bidding distance: ", len(samples))
             print("Bidding scores after bidding distance: ", bidding_scores.shape)
+
+        if belief is not None and self.belief_weighting and self.belief_share > 0 and len(bidding_scores) > 0:
+            # All the deals were belief deals: thin the accepted ones by their weights
+            keep = self.belief_keep(samples, bidding_scores >= self.bidding_threshold_sampling, belief, rng)
+            if verbose:
+                print(f"Belief weighting keeps {keep.sum()} of {len(keep)} deals")
+            samples = samples[keep]
+            bidding_scores = bidding_scores[keep]
 
         if len(bidding_scores) == 0:
             return samples, bidding_scores, c_hcp, c_shp, -1

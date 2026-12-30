@@ -10,6 +10,7 @@ if not exist "BENAPI\config" mkdir "BENAPI\config"
 robocopy ..\src\config "BENAPI\config" BEN*
 robocopy ..\src\config "BENAPI\config" BBA*
 robocopy ..\src\config "BENAPI\config" GIB-BBO.conf*
+robocopy ..\src\config "BENAPI\config" Muppet.conf
 robocopy ..\src\config "BENAPI\config" default_api.conf
 rem systems.conf: the systems a request may ask for (ourSystem/theirSystem)
 robocopy ..\src\config "BENAPI\config" systems.conf
@@ -20,7 +21,7 @@ robocopy ..\models\TF2Models "BENAPI\models\TF2Models" BEN-*8730*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" BEN-*8744*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" BlueChip-*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" Brill-21GF-*
-robocopy ..\models\TF2Models "BENAPI\models\TF2Models" binfo-WJ_* binfo-meckwell_* binfo-brl_*
+robocopy ..\models\TF2Models "BENAPI\models\TF2Models" binfo-WJ_* binfo-meckwell_* *-brl_*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" *-acol_*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" *-pidgin_*
 robocopy ..\models\TF2Models "BENAPI\models\TF2Models" GIB-*8744*

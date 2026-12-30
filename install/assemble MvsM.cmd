@@ -7,6 +7,7 @@ if not exist "MvsM\config" mkdir "MvsM\config"
 robocopy ..\src\config "MvsM\config" BEN*
 robocopy ..\src\config "MvsM\config" BBA*
 robocopy ..\src\config "MvsM\config" GIB-BBO.conf*
+robocopy ..\src\config "MvsM\config" Muppet.conf
 if not exist "MvsM\config\opponent" mkdir "MvsM\config\opponent"
 robocopy ..\src\config\opponent "MvsM\config\opponent" /E
 robocopy ..\BBA\CC "MvsM\BBA\CC" /E
@@ -14,7 +15,7 @@ robocopy ..\models\TF2Models "MvsM\models\TF2Models" BEN-*8730*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" BEN-*8744*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" BlueChip-*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" Brill-21GF-*
-robocopy ..\models\TF2Models "MvsM\models\TF2Models" binfo-WJ_* binfo-meckwell_* binfo-brl_*
+robocopy ..\models\TF2Models "MvsM\models\TF2Models" binfo-WJ_* binfo-meckwell_* *-brl_*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" *-acol_*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" *-pidgin_*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" GIB-*8744*
