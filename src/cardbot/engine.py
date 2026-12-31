@@ -1,8 +1,7 @@
-"""Pure Python + ONNX card-play engine (bridge-bot / cardbot-framework) for BEN.
+"""Card-play engine (native C++ v4 or pure Python + ONNX v1-v3) for BEN.
 
-Source, benchmarks & model training (Apache-2.0):
-  - https://github.com/frigoow/bridge-bot
-  - https://github.com/frigoow/cardbot-framework
+Native C++ inference source & build steps (Apache-2.0): src/cardbot/cpp/
+Generic framework headers (Apache-2.0): https://github.com/frigoow/cardbot-framework
 
 Drop-in optional card-play backend using:
   - Distilled FastPolicy MLP (suit & NT ONNX, ~1.7 MB each)
@@ -15,12 +14,12 @@ Drop-in optional card-play backend using:
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
-import onnxruntime as ort
 
 import binary
 import deck52
@@ -99,6 +98,98 @@ class CardbotConfig:
     overrule_z: float = -1.0
     overrule_margin: float = 0.05
     ort_threads: int = 1
+    # Native C++ v4/v5 backend options (all default to off / backward-compatible for ONNX v1-v3).
+    # Automatically uses the native C++ library (bin/cardbot/<plat>-<arch>/) when .bin models are configured.
+    native_threads: int = 4
+    stratified_resample: bool = False
+    play_lik_weight: float = 0.0
+    play_lik_temp: float = 0.55
+    play_lik_floor: float = 1e-3
+    play_lik_pre_mult: int = 2
+    lead_lik_weight: float = 0.0
+    lead_lik_temp: float = 0.0
+    lead_carding_weight: float = 0.0
+    posterior_temp: float = 1.0
+    weighted_rr: bool = False
+    q_blend: float = 0.0
+    def_q_blend: float = -1.0
+    nt_q_blend: float = -1.0
+    nt_def_q_blend: float = -1.0
+    lead_q_blend: float = -1.0
+    q_blend_cap: float = 0.0
+    q_taper_trick: int = 9
+    lead_val_q_blend: float = 0.0
+    lead_val_worlds: int = 64
+    use_ben_lead_suit_adjust: bool = True
+    ns_sys_id: int = 0
+    ew_sys_id: int = 0
+    # Optional native C++ BRB5/BRB6 auction reader (replaces BEN's Python bidder loop during play sampling).
+    # Supports '@sys' view suffixes (e.g. "models/cardbot/cardbot_v4_auc.bin@gibbbo" or "@21gf").
+    auc_model: str = ""
+    auc_opp_model: str = ""
+    auc_lik_temp: float = 2.0
+    use_native_bidinfo: bool = True
+
+    @classmethod
+    def from_configparser(cls, conf: Any, *, default_play_weight: float = 0.5) -> CardbotConfig:
+        """Build CardbotConfig from BEN's ConfigParser [cardbot] section with backward-compatible defaults."""
+        return cls(
+            fast_suit=conf.get("cardbot", "fast_suit", fallback="models/onnx/cardbot_v3_fast_suit.onnx"),
+            fast_nt=conf.get("cardbot", "fast_nt", fallback="models/onnx/cardbot_v3_fast_nt.onnx"),
+            belief_suit=conf.get("cardbot", "belief_suit", fallback="models/onnx/cardbot_v3_belief_suit.onnx"),
+            belief_nt=conf.get("cardbot", "belief_nt", fallback="models/onnx/cardbot_v3_belief_nt.onnx"),
+            worlds=conf.getint("cardbot", "worlds", fallback=200),
+            pool=conf.getint("cardbot", "pool", fallback=6),
+            lead_pool=conf.getint("cardbot", "lead_pool", fallback=0),
+            lead_belief_temp=conf.getfloat("cardbot", "lead_belief_temp", fallback=0.0),
+            pip_pool=conf.get("cardbot", "pip_pool", fallback="sum").strip(),
+            auc_weight=conf.getfloat("cardbot", "auc_weight", fallback=0.45),
+            auc_weight_opponents=(
+                conf.getfloat("cardbot", "auc_weight_opponents")
+                if conf.has_option("cardbot", "auc_weight_opponents")
+                else None
+            ),
+            mask_bidinfo=conf.get("cardbot", "mask_bidinfo", fallback="off"),
+            belief_weight=conf.getfloat("cardbot", "belief_weight", fallback=0.25),
+            play_weight=conf.getfloat("cardbot", "play_weight", fallback=default_play_weight),
+            play_floor=conf.getfloat("cardbot", "play_floor", fallback=1e-3),
+            fourth_hand_logic=conf.getboolean("cardbot", "fourth_hand_logic", fallback=False),
+            lead_weight=conf.getfloat("cardbot", "lead_weight", fallback=0.0),
+            lead_floor=conf.getfloat("cardbot", "lead_floor", fallback=1e-3),
+            suit_belief_temp=conf.getfloat("cardbot", "suit_belief_temp", fallback=2.0),
+            nt_belief_temp=conf.getfloat("cardbot", "nt_belief_temp", fallback=1.0),
+            policy_blend=conf.getfloat("cardbot", "policy_blend", fallback=0.04),
+            overrule_z=conf.getfloat("cardbot", "overrule_z", fallback=-1.0),
+            overrule_margin=conf.getfloat("cardbot", "overrule_margin", fallback=0.05),
+            ort_threads=conf.getint("cardbot", "ort_threads", fallback=1),
+            native_threads=conf.getint("cardbot", "native_threads", fallback=4),
+            stratified_resample=conf.getboolean("cardbot", "stratified_resample", fallback=False),
+            play_lik_weight=conf.getfloat("cardbot", "play_lik_weight", fallback=0.0),
+            play_lik_temp=conf.getfloat("cardbot", "play_lik_temp", fallback=0.55),
+            play_lik_floor=conf.getfloat("cardbot", "play_lik_floor", fallback=1e-3),
+            play_lik_pre_mult=conf.getint("cardbot", "play_lik_pre_mult", fallback=2),
+            lead_lik_weight=conf.getfloat("cardbot", "lead_lik_weight", fallback=0.0),
+            lead_lik_temp=conf.getfloat("cardbot", "lead_lik_temp", fallback=0.0),
+            lead_carding_weight=conf.getfloat("cardbot", "lead_carding_weight", fallback=0.0),
+            posterior_temp=conf.getfloat("cardbot", "posterior_temp", fallback=1.0),
+            weighted_rr=conf.getboolean("cardbot", "weighted_rr", fallback=False),
+            q_blend=conf.getfloat("cardbot", "q_blend", fallback=0.0),
+            def_q_blend=conf.getfloat("cardbot", "def_q_blend", fallback=-1.0),
+            nt_q_blend=conf.getfloat("cardbot", "nt_q_blend", fallback=-1.0),
+            nt_def_q_blend=conf.getfloat("cardbot", "nt_def_q_blend", fallback=-1.0),
+            lead_q_blend=conf.getfloat("cardbot", "lead_q_blend", fallback=-1.0),
+            q_blend_cap=conf.getfloat("cardbot", "q_blend_cap", fallback=0.0),
+            q_taper_trick=conf.getint("cardbot", "q_taper_trick", fallback=9),
+            lead_val_q_blend=conf.getfloat("cardbot", "lead_val_q_blend", fallback=0.0),
+            lead_val_worlds=conf.getint("cardbot", "lead_val_worlds", fallback=64),
+            use_ben_lead_suit_adjust=conf.getboolean("cardbot", "use_ben_lead_suit_adjust", fallback=True),
+            ns_sys_id=conf.getint("cardbot", "ns_sys_id", fallback=0),
+            ew_sys_id=conf.getint("cardbot", "ew_sys_id", fallback=0),
+            auc_model=conf.get("cardbot", "auc_model", fallback="").strip(),
+            auc_opp_model=conf.get("cardbot", "auc_opp_model", fallback="").strip(),
+            auc_lik_temp=conf.getfloat("cardbot", "auc_lik_temp", fallback=2.0),
+            use_native_bidinfo=conf.getboolean("cardbot", "use_native_bidinfo", fallback=True),
+        )
 
 
 def _mask_to_pbn(mask: int) -> str:
@@ -211,6 +302,24 @@ def _resolve_model_path(path: str, base_path: str) -> str:
     return cand
 
 
+def _resolve_model_path_with_tag(spec: str, base_path: str) -> tuple[str, str]:
+    """Resolve a model path that may carry a trailing '@sys' tag (e.g. 'cardbot_v4_auc.bin@gibbbo').
+
+    Returns (full_spec_with_tag, resolved_file_path_without_tag).
+    """
+    raw = spec.strip()
+    at_idx = raw.rfind("@")
+    sep_idx = max(raw.rfind("/"), raw.rfind("\\"))
+    if at_idx > sep_idx and at_idx >= 0:
+        file_part = raw[:at_idx]
+        tag_part = raw[at_idx:]
+    else:
+        file_part = raw
+        tag_part = ""
+    resolved = _resolve_model_path(file_part, base_path)
+    return f"{resolved}{tag_part}", resolved
+
+
 class CardbotEngine:
     """Self-contained pure Python + ONNX card-play engine backed by BEN's bidder & DDS."""
 
@@ -221,11 +330,101 @@ class CardbotEngine:
             raise ValueError(f"[cardbot] pip_pool must be sum or max, got '{cfg.pip_pool}'")
         self.cfg = cfg
         self.base_path = base_path
+        # Small LRU-style cache for bidinfo (keyed by (auction, vuln, seat, own_mask))
+        self._bidinfo_cache: dict[tuple, np.ndarray] = {}
+        self._native: Any = None
+        self._has_native_auc: bool = False
+
+        use_native = (
+            cfg.fast_suit.lower().endswith(".bin")
+            or cfg.fast_nt.lower().endswith(".bin")
+            or cfg.belief_suit.lower().endswith(".bin")
+            or cfg.belief_nt.lower().endswith(".bin")
+        )
+        if use_native:
+            from cardbot.native import NativeCardbotBackend
+
+            def _req(rel_path: str) -> str:
+                full = _resolve_model_path(rel_path, base_path)
+                if not os.path.exists(full):
+                    raise FileNotFoundError(
+                        f"Cardbot native model not found: {full}\n"
+                        "Check the [cardbot] .bin paths in the config (e.g. models/cardbot/cardbot_v4_*.bin)."
+                    )
+                return full
+
+            def _req_tagged(spec: str) -> str:
+                full_spec, file_path = _resolve_model_path_with_tag(spec, base_path)
+                if not os.path.exists(file_path):
+                    raise FileNotFoundError(
+                        f"Cardbot native auction model not found: {file_path}\n"
+                        "Check [cardbot] auc_model / auc_opp_model in the config."
+                    )
+                return full_spec
+
+            try:
+                self._native = NativeCardbotBackend(
+                    suit_q_path=_req(cfg.fast_suit),
+                    nt_q_path=_req(cfg.fast_nt),
+                    suit_belief_path=_req(cfg.belief_suit) if cfg.belief_suit else None,
+                    nt_belief_path=_req(cfg.belief_nt) if cfg.belief_nt else None,
+                    threads=max(1, int(cfg.native_threads)),
+                    base_path=base_path,
+                )
+                if cfg.auc_model or cfg.auc_opp_model:
+                    par_spec = _req_tagged(cfg.auc_model) if cfg.auc_model else None
+                    opp_spec = _req_tagged(cfg.auc_opp_model) if cfg.auc_opp_model else None
+                    self._native.load_auc(par_spec, opp_spec)
+                    self._has_native_auc = True
+                return
+            except (FileNotFoundError, OSError, RuntimeError) as exc:
+                v3_paths = (
+                    "models/onnx/cardbot_v3_fast_suit.onnx",
+                    "models/onnx/cardbot_v3_fast_nt.onnx",
+                    "models/onnx/cardbot_v3_belief_suit.onnx",
+                    "models/onnx/cardbot_v3_belief_nt.onnx",
+                )
+                if all(os.path.exists(_resolve_model_path(p, base_path)) for p in v3_paths):
+                    sys.stderr.write(
+                        f"Warning: cardbot v4 native backend unavailable ({exc}); falling back to ONNX v3.\n"
+                    )
+                    self._native = None
+                    self._has_native_auc = False
+                    cfg = replace(
+                        cfg,
+                        fast_suit=v3_paths[0],
+                        fast_nt=v3_paths[1],
+                        belief_suit=v3_paths[2],
+                        belief_nt=v3_paths[3],
+                        play_weight=cfg.play_weight if cfg.play_weight > 0.0 else 0.5,
+                        play_lik_weight=0.0,
+                        lead_lik_weight=0.0,
+                        lead_carding_weight=0.0,
+                        stratified_resample=False,
+                        suit_belief_temp=2.0,
+                        nt_belief_temp=1.0,
+                        weighted_rr=False,
+                        q_blend=0.0,
+                        def_q_blend=0.0,
+                        nt_q_blend=0.0,
+                        nt_def_q_blend=0.0,
+                        lead_q_blend=0.0,
+                        lead_val_q_blend=0.0,
+                        use_ben_lead_suit_adjust=True,
+                        auc_model="",
+                        auc_opp_model="",
+                    )
+                    self.cfg = cfg
+                else:
+                    raise
+
+        import onnxruntime as ort
+
         sess_opts = ort.SessionOptions()
         sess_opts.intra_op_num_threads = max(1, int(cfg.ort_threads))
         sess_opts.inter_op_num_threads = 1
 
-        def _load(rel_path: str) -> ort.InferenceSession:
+        def _load(rel_path: str) -> Any:
             full = _resolve_model_path(rel_path, base_path)
             if not os.path.exists(full):
                 raise FileNotFoundError(
@@ -251,8 +450,6 @@ class CardbotEngine:
         self._fast_nt_dual = len(self.fast_nt.get_outputs()) >= 2
         self._belief_suit_dim = int(self.belief_suit.get_inputs()[0].shape[1])
         self._belief_nt_dim = int(self.belief_nt.get_inputs()[0].shape[1])
-        # Small LRU-style cache for bidinfo (keyed by (auction, vuln, seat, own_mask))
-        self._bidinfo_cache: dict[tuple, np.ndarray] = {}
 
     def _run_fast(
         self,
@@ -360,6 +557,454 @@ class CardbotEngine:
             self._bidinfo_cache.clear()
         self._bidinfo_cache[key] = out
         return out
+
+    def _get_bidinfo_batch(
+        self,
+        *,
+        auction: list[str],
+        vuln: list[bool],
+        seat_nesw: int,
+        init_masks: list[int],
+        models: Any,
+        sampler: Any = None,
+    ) -> np.ndarray | None:
+        """Compute batched [N, 15] BEN bidinfo vectors [p_hcp(3), p_shp(12)] for `seat_nesw`."""
+        if models.binfo_model is None or not auction or not init_masks:
+            return None
+        n_steps = binary.calculate_step_bidding_info(auction)
+        if n_steps <= 0:
+            return None
+        hands_b = _masks_to_ben_hands(init_masks, models.n_cards_bidding)
+
+        def _eval_batch(hands_arr: np.ndarray) -> np.ndarray:
+            A = binary.get_auction_binary_sampling(
+                n_steps, auction, seat_nesw, hands_arr, vuln, models, models.n_cards_bidding
+            )
+            p_hcp, p_shp = models.binfo_model.pred_fun(A)
+            n = hands_arr.shape[0]
+            hcp = np.asarray(p_hcp, dtype=np.float32).reshape(n, n_steps, 3)[:, -1, :]
+            shp = np.asarray(p_shp, dtype=np.float32).reshape(n, n_steps, 12)[:, -1, :]
+            return np.ascontiguousarray(np.concatenate([hcp, shp], axis=1), dtype=np.float32)
+
+        if sampler is not None and hasattr(sampler, "cached_rows"):
+            ctx = ("cardbot_binfo", id(models.binfo_model), seat_nesw, tuple(auction), tuple(bool(v) for v in vuln))
+            out = sampler.cached_rows(ctx, hands_b, _eval_batch)
+            return np.ascontiguousarray(out, dtype=np.float32)
+        return _eval_batch(hands_b)
+
+    def _evaluate_native(
+        self,
+        *,
+        seat_nesw: int,
+        contract: str,
+        is_decl_vuln: bool,
+        vuln: list[bool],
+        auction: list[str],
+        own_mask: int,
+        dummy_mask: int,
+        decl_mask: int,
+        dummy_visible: bool,
+        tricks52: list[list[int]],
+        current_trick52: list[int],
+        models: Any,
+        sampler: Any,
+        dds: Any,
+        rng: np.random.Generator,
+        play_check: Any = None,
+    ) -> SimpleNamespace:
+        """Native C++ v4/v5 evaluation path (DualQV5Seq + BV5B v2 + optional BRB5/BRB6 auc + SIR + play_lik + WRR + Q-blend + lvqb)."""
+        from cardbot.native import (
+            CbFullSelectConfig,
+            CbSampleConfig,
+            CbScoreConfig,
+            CbSelectConfig,
+            NativeCardbotBackend,
+        )
+
+        level, ben_strain_i, cb_strain, doubled, declarer_nesw = _parse_contract_meta(contract)
+        dummy_nesw = (declarer_nesw + 2) & 3
+
+        if current_trick52:
+            led_cb_suit = ben_card_to_cb(int(current_trick52[0])) // 13
+            suit_bits = own_mask & (0x1FFF << (led_cb_suit * 13))
+            legal_mask = suit_bits if suit_bits else own_mask
+        else:
+            legal_mask = own_mask
+
+        legal_cb_quick: list[int] = []
+        mm = legal_mask
+        while mm:
+            lsb = mm & -mm
+            legal_cb_quick.append(lsb.bit_length() - 1)
+            mm ^= lsb
+        if len(legal_cb_quick) == 1:
+            c52 = cb_card_to_ben(legal_cb_quick[0])
+            return SimpleNamespace(fallback=self._fallback_resp(c52, 1.0, "Cardbot singleton", 1.0), dd_solved=None)
+
+        history, _cur_seats, _cur_cards, _void_suits, played_by_seat, tricks_ns, tricks_ew, leader_nesw = _reconstruct_play(
+            declarer_nesw=declarer_nesw,
+            cb_strain=cb_strain,
+            tricks52=tricks52,
+            current_trick52=current_trick52,
+        )
+        n_plies = len(history)
+        play_cards_cb = [rec[1] for rec in history]
+        is_mp = bool(getattr(models, "matchpoint", False))
+
+        # 1-shot C++ pipeline when native BRB5/BRB6 auction reader is loaded and BEN's Python
+        # lead_weight/play_weight checks are not needed for this ply.
+        use_fast_1shot = bool(self._has_native_auc) and (
+            n_plies == 0 or (self.cfg.play_weight <= 0.0 and self.cfg.lead_weight <= 0.0)
+        )
+
+        initial_own_mask = own_mask | played_by_seat[seat_nesw]
+        if use_fast_1shot and self.cfg.use_native_bidinfo:
+            bidinfo_seat = None
+        else:
+            bidinfo_seat = self._get_bidinfo(
+                auction=auction,
+                vuln=vuln,
+                seat_nesw=seat_nesw,
+                initial_own_mask=initial_own_mask,
+                models=models,
+            )
+
+        pos = NativeCardbotBackend.build_position(
+            seat_nesw=seat_nesw,
+            declarer_nesw=declarer_nesw,
+            cb_strain=cb_strain,
+            level=level,
+            doubled=doubled,
+            vuln=vuln,
+            auction=auction,
+            play_cards_cb=play_cards_cb,
+            own_mask=own_mask,
+            dummy_mask=dummy_mask if (dummy_visible or seat_nesw == dummy_nesw) else 0,
+            decl_mask=decl_mask if (seat_nesw == declarer_nesw or seat_nesw == dummy_nesw) else 0,
+            dummy_visible=dummy_visible,
+            bidinfo_seat=bidinfo_seat,
+            matchpoint=is_mp,
+            ns_sys_id=self.cfg.ns_sys_id,
+            ew_sys_id=self.cfg.ew_sys_id,
+        )
+
+        w_cnt = max(1, int(self.cfg.worlds))
+        pool = max(1, int(self.cfg.pool))
+        eff_pool = max(1, int(self.cfg.lead_pool)) if (n_plies == 0 and int(self.cfg.lead_pool) > 0) else pool
+        do_native_pl = (n_plies >= 1) and (
+            self.cfg.play_lik_weight > 0.0 or self.cfg.lead_lik_weight > 0.0 or self.cfg.lead_carding_weight > 0.0
+        )
+        mask_mode = 0 if self.cfg.mask_bidinfo == "off" else (1 if self.cfg.mask_bidinfo == "belief" else 2)
+        seed_sample = int(rng.integers(1, (1 << 63) - 1))
+        seed_select = int(rng.integers(1, (1 << 63) - 1))
+
+        native_dummy_bi: np.ndarray | None = None
+        if use_fast_1shot:
+            w_opp = -1.0 if self.cfg.auc_weight_opponents is None else float(self.cfg.auc_weight_opponents)
+            do_auc = bool(auction) and (self.cfg.auc_weight > 0.0 or w_opp > 0.0)
+            n_draw = w_cnt * eff_pool if (do_auc or do_native_pl) else w_cnt
+            lv_cap = max(1, int(self.cfg.lead_val_worlds)) if (n_plies == 0 and self.cfg.lead_val_q_blend > 0.0) else 0
+            full_cfg = CbFullSelectConfig(
+                n_draw=n_draw,
+                late_enum_cap=0,
+                mask_bidinfo=mask_mode,
+                use_native_bidinfo=1 if self.cfg.use_native_bidinfo else 0,
+                fourth_hand_logic=1 if self.cfg.fourth_hand_logic else 0,
+                suit_belief_temp=float(self.cfg.suit_belief_temp),
+                nt_belief_temp=float(self.cfg.nt_belief_temp),
+                lead_belief_temp=float(self.cfg.lead_belief_temp),
+                belief_weight=float(self.cfg.belief_weight),
+                lead_carding_weight=float(self.cfg.lead_carding_weight),
+                auc_lik_weight=float(self.cfg.auc_weight),
+                auc_weight_opponents=w_opp,
+                auc_lik_temp=float(self.cfg.auc_lik_temp),
+                target_worlds=w_cnt,
+                stratified_resample=1 if self.cfg.stratified_resample else 0,
+                play_lik_pre_mult=max(1, int(self.cfg.play_lik_pre_mult)),
+                play_lik_weight=float(self.cfg.play_lik_weight),
+                play_lik_temp=float(self.cfg.play_lik_temp),
+                play_lik_floor=float(self.cfg.play_lik_floor),
+                lead_lik_weight=float(self.cfg.lead_lik_weight),
+                lead_lik_temp=float(self.cfg.lead_lik_temp),
+                posterior_temp=float(self.cfg.posterior_temp),
+                threads=max(1, int(self.cfg.native_threads)),
+                seed_sample=seed_sample,
+                seed_select=seed_select,
+            )
+            sel_hands, wts, auc_top, native_dummy_bi, meta, _ess = self._native.sample_and_select(
+                pos, full_cfg, max_dummy_bi=lv_cap
+            )
+            nl = int(meta.n_legal)
+            legal_cb = [int(meta.legal_cb[i]) for i in range(nl)]
+            root_q = np.array([float(meta.root_q[i]) for i in range(nl)], dtype=np.float64)
+            fast_probs = np.array([float(meta.fast_probs[i]) for i in range(nl)], dtype=np.float64)
+            prior_i = int(meta.prior_idx)
+            hidden_seats = [int(meta.hidden_seats[k]) for k in range(int(meta.n_hidden))]
+            enumerated = bool(meta.enumerated)
+            nw = int(sel_hands.shape[0])
+            if nw == 0:
+                c52 = cb_card_to_ben(legal_cb[prior_i])
+                return SimpleNamespace(
+                    fallback=self._fallback_resp(c52, float(fast_probs[prior_i]), "Cardbot FastPolicy", 0.0),
+                    dd_solved=None,
+                )
+            worlds = sel_hands.tolist()
+        else:
+            do_auc = bool(auction) and (models.bidder_model is not None)
+            n_draw = w_cnt * eff_pool if (do_auc or do_native_pl) else w_cnt
+
+            sample_cfg = CbSampleConfig(
+                n_draw=n_draw,
+                late_enum_cap=0,
+                mask_bidinfo=mask_mode,
+                fourth_hand_logic=1 if self.cfg.fourth_hand_logic else 0,
+                suit_belief_temp=float(self.cfg.suit_belief_temp),
+                nt_belief_temp=float(self.cfg.nt_belief_temp),
+                lead_belief_temp=float(self.cfg.lead_belief_temp),
+                belief_weight=float(self.cfg.belief_weight),
+                lead_carding_weight=float(self.cfg.lead_carding_weight),
+                seed=seed_sample,
+            )
+            cand_hands, base_ll, meta = self._native.sample_candidates(pos, sample_cfg)
+
+            nl = int(meta.n_legal)
+            legal_cb = [int(meta.legal_cb[i]) for i in range(nl)]
+            root_q = np.array([float(meta.root_q[i]) for i in range(nl)], dtype=np.float64)
+            fast_probs = np.array([float(meta.fast_probs[i]) for i in range(nl)], dtype=np.float64)
+            prior_i = int(meta.prior_idx)
+            hidden_seats = [int(meta.hidden_seats[k]) for k in range(int(meta.n_hidden))]
+            enumerated = bool(meta.enumerated)
+            nc = int(meta.n_cands)
+
+            if nc == 0:
+                c52 = cb_card_to_ben(legal_cb[prior_i])
+                return SimpleNamespace(
+                    fallback=self._fallback_resp(c52, float(fast_probs[prior_i]), "Cardbot FastPolicy", 0.0),
+                    dd_solved=None,
+                )
+
+            cand_list = cand_hands.tolist()
+
+            # 2. Auction log-likelihood via BEN's bidder model (supports every BEN bidding system)
+            if do_auc:
+                ll_partner, ll_opp = self._score_worlds_auction(
+                    worlds=cand_list,
+                    hidden_seats=hidden_seats,
+                    played_by_seat=played_by_seat,
+                    observer_nesw=seat_nesw,
+                    auction=auction,
+                    vuln=vuln,
+                    models=models,
+                    sampler=sampler,
+                )
+                auc_ll = ll_partner + ll_opp
+                ll_tot = base_ll + self._weigh_auction_ll(self.cfg, ll_partner, ll_opp)
+            else:
+                auc_ll = np.zeros(nc, dtype=np.float64)
+                ll_tot = base_ll.copy()
+
+            # Optional BEN opening-lead NN check (when lead_weight > 0)
+            lho_nesw = (declarer_nesw + 1) & 3
+            if self.cfg.lead_weight > 0.0 and n_plies >= 1 and lho_nesw in hidden_seats and history[0][0] == lho_nesw:
+                lead_scores = self._score_worlds_opening_lead(
+                    worlds=cand_list,
+                    lho_nesw=lho_nesw,
+                    played_by_seat=played_by_seat,
+                    opening_lead_cb=history[0][1],
+                    cb_strain=cb_strain,
+                    auction=auction,
+                    vuln=vuln,
+                    models=models,
+                    sampler=sampler,
+                )
+                if lead_scores is not None:
+                    ll_tot = ll_tot + self.cfg.lead_weight * np.log(np.maximum(lead_scores, self.cfg.lead_floor))
+
+            # Optional BEN play_check (disabled when play_weight == 0 in favor of native C++ play_lik)
+            if play_check is not None and self.cfg.play_weight > 0.0 and n_plies > 0:
+                play_scores = np.asarray(play_check(cand_list), dtype=np.float64)
+                ll_tot = ll_tot + self.cfg.play_weight * np.log(np.maximum(play_scores, self.cfg.play_floor))
+
+            # 3. Native C++ Stage-1 pre-trim + cached per-world hidden_bidinfo + batched DualQV5Seq play_lik + Stage-2 :sir
+            post_t = max(0.05, float(self.cfg.posterior_temp))
+            pre_mult = max(1, int(self.cfg.play_lik_pre_mult))
+            score_pl_now = (n_plies >= 2 and self.cfg.play_lik_weight > 0.0) or (
+                n_plies >= 1 and self.cfg.lead_lik_weight > 0.0
+            )
+            scored_hseats: list[int] = []
+            if score_pl_now and models.binfo_model is not None and auction and mask_mode < 2:
+                for hs in hidden_seats:
+                    if any(
+                        (p >= 1 and self.cfg.play_lik_weight > 0.0 and history[p][0] == hs)
+                        or (p == 0 and self.cfg.lead_lik_weight > 0.0 and history[0][0] == hs)
+                        for p in range(n_plies)
+                    ):
+                        scored_hseats.append(hs)
+
+            sub_hands = cand_hands
+            sub_list = cand_list
+            sub_auc = auc_ll
+            ll_stage = ll_tot
+            hbi: np.ndarray | None = None
+            hbi_mask = 0
+
+            if scored_hseats:
+                pre_k = w_cnt * pre_mult
+                if nc > pre_k:
+                    stage1_cfg = CbSelectConfig(
+                        target_worlds=pre_k,
+                        stratified_resample=1 if self.cfg.stratified_resample else 0,
+                        play_lik_pre_mult=1,
+                        play_lik_weight=0.0,
+                        play_lik_temp=float(self.cfg.play_lik_temp),
+                        play_lik_floor=float(self.cfg.play_lik_floor),
+                        lead_lik_weight=0.0,
+                        lead_lik_temp=0.0,
+                        posterior_temp=post_t,
+                        threads=max(1, int(self.cfg.native_threads)),
+                        seed=seed_select,
+                    )
+                    pre_idx, pre_wts, _ = self._native.select_worlds(pos, stage1_cfg, cand_hands, ll_tot)
+                    sub_hands = np.ascontiguousarray(cand_hands[pre_idx], dtype=np.uint64)
+                    sub_list = [cand_list[int(i)] for i in pre_idx]
+                    sub_auc = auc_ll[pre_idx]
+                    if self.cfg.stratified_resample:
+                        ll_stage = np.log(np.maximum(pre_wts, 1e-300)) * post_t
+                    else:
+                        ll_stage = ll_tot[pre_idx]
+                hbi_arr = np.zeros((len(sub_list), 4, 15), dtype=np.float32)
+                for hs in scored_hseats:
+                    init_masks = [w[hs] | played_by_seat[hs] for w in sub_list]
+                    bi_hs = self._get_bidinfo_batch(
+                        auction=auction,
+                        vuln=vuln,
+                        seat_nesw=hs,
+                        init_masks=init_masks,
+                        models=models,
+                        sampler=sampler,
+                    )
+                    if bi_hs is not None and bi_hs.shape == (len(sub_list), 15):
+                        hbi_arr[:, hs, :] = bi_hs
+                        hbi_mask |= 1 << hs
+                if hbi_mask:
+                    hbi = hbi_arr
+
+            select_cfg = CbSelectConfig(
+                target_worlds=w_cnt,
+                stratified_resample=1 if self.cfg.stratified_resample else 0,
+                play_lik_pre_mult=pre_mult,
+                play_lik_weight=float(self.cfg.play_lik_weight),
+                play_lik_temp=float(self.cfg.play_lik_temp),
+                play_lik_floor=float(self.cfg.play_lik_floor),
+                lead_lik_weight=float(self.cfg.lead_lik_weight),
+                lead_lik_temp=float(self.cfg.lead_lik_temp),
+                posterior_temp=post_t,
+                threads=max(1, int(self.cfg.native_threads)),
+                seed=(seed_select + 1) if scored_hseats else seed_select,
+            )
+            sel_idx, wts, _ess = self._native.select_worlds(
+                pos,
+                select_cfg,
+                sub_hands,
+                ll_stage,
+                hidden_bidinfo=hbi,
+                hidden_bidinfo_mask=hbi_mask,
+            )
+            nw = int(sel_idx.shape[0])
+            sel_hands = np.ascontiguousarray(sub_hands[sel_idx], dtype=np.uint64)
+            worlds = [sub_list[int(i)] for i in sel_idx]
+            auc_top = sub_auc[sel_idx]
+
+        # 4. Double-dummy evaluation via BEN's existing DDSolver
+        hands_pbn = [f"N:{_mask_to_pbn(h[0])} {_mask_to_pbn(h[1])} {_mask_to_pbn(h[2])} {_mask_to_pbn(h[3])}" for h in worlds]
+        purpose = "lead" if n_plies == 0 else "play"
+        dd_solved = dds.solve(ben_strain_i, leader_nesw, list(current_trick52), hands_pbn, 3, purpose=purpose)
+
+        if not dd_solved:
+            c52 = cb_card_to_ben(legal_cb[prior_i])
+            return SimpleNamespace(
+                fallback=self._fallback_resp(c52, float(fast_probs[prior_i]), "Cardbot FastPolicy", 0.0),
+                dd_solved=None,
+            )
+
+        # 5. Native C++ move scoring (WRR + tapered/capped Q-blend + ply-0 1-ply V_Q5 lvqb)
+        use_native_scorer = (
+            self.cfg.weighted_rr
+            or self.cfg.q_blend > 0.0
+            or self.cfg.nt_q_blend > 0.0
+            or self.cfg.lead_q_blend > 0.0
+            or self.cfg.lead_val_q_blend > 0.0
+        )
+        move_scores_ben: dict[int, float] | None = None
+        exp_tricks_ben: dict[int, float] | None = None
+        p_make_ben: dict[int, float] | None = None
+
+        if use_native_scorer:
+            dd_mat = np.zeros((nl, nw), dtype=np.int32)
+            for i, cb_c in enumerate(legal_cb):
+                c52 = cb_card_to_ben(cb_c)
+                vals = dd_solved.get(c52)
+                if vals is not None and len(vals) == nw:
+                    dd_mat[i] = vals
+
+            dummy_bi = None
+            if n_plies == 0 and self.cfg.lead_val_q_blend > 0.0:
+                if native_dummy_bi is not None:
+                    dummy_bi = native_dummy_bi
+                else:
+                    lv_nw = min(nw, max(1, int(self.cfg.lead_val_worlds)))
+                    dum_masks = [int(worlds[w][dummy_nesw]) for w in range(lv_nw)]
+                    dummy_bi = self._get_bidinfo_batch(
+                        auction=auction,
+                        vuln=vuln,
+                        seat_nesw=dummy_nesw,
+                        init_masks=dum_masks,
+                        models=models,
+                        sampler=sampler,
+                    )
+
+            score_cfg = CbScoreConfig(
+                weighted_rr=1 if self.cfg.weighted_rr else 0,
+                q_blend=float(self.cfg.q_blend),
+                def_q_blend=float(self.cfg.def_q_blend),
+                nt_q_blend=float(self.cfg.nt_q_blend),
+                nt_def_q_blend=float(self.cfg.nt_def_q_blend),
+                lead_q_blend=float(self.cfg.lead_q_blend),
+                q_blend_cap=float(self.cfg.q_blend_cap),
+                q_taper_trick=int(self.cfg.q_taper_trick),
+                lead_val_q_blend=float(self.cfg.lead_val_q_blend),
+                lead_val_worlds=int(self.cfg.lead_val_worlds),
+                threads=max(1, int(self.cfg.native_threads)),
+            )
+            m_scores, m_exp_tr, m_p_make = self._native.score_moves(
+                pos, score_cfg, legal_cb, root_q, fast_probs, sel_hands, wts, dd_mat, dummy_bi
+            )
+            move_scores_ben = {cb_card_to_ben(cb_c): float(sc) for cb_c, sc in zip(legal_cb, m_scores)}
+            exp_tricks_ben = {cb_card_to_ben(cb_c): float(et) for cb_c, et in zip(legal_cb, m_exp_tr)}
+            p_make_ben = {cb_card_to_ben(cb_c): float(pm) for cb_c, pm in zip(legal_cb, m_p_make)}
+
+        quality = float(np.exp(np.clip(float(auc_top @ wts) / max(1, len(hidden_seats)), -40.0, 0.0))) if do_auc else 1.0
+        return SimpleNamespace(
+            fallback=None,
+            dd_solved=dd_solved,
+            weights=wts,
+            worlds=worlds,
+            auc_top=auc_top,
+            legal_cb=legal_cb,
+            fast_probs=fast_probs,
+            prior_i=prior_i,
+            enumerated=enumerated,
+            n_plies=n_plies,
+            level=level,
+            declarer_nesw=declarer_nesw,
+            tricks_ns=tricks_ns,
+            tricks_ew=tricks_ew,
+            matchpoint=is_mp,
+            quality=quality,
+            move_scores=move_scores_ben,
+            exp_tricks_cb=exp_tricks_ben,
+            p_make_cb=p_make_ben,
+        )
 
     def _score_worlds_auction(
         self,
@@ -567,6 +1212,25 @@ class CardbotEngine:
         state the own pick needs. fallback is a ready CardResp when there is nothing to solve
         (a singleton, no consistent world, or a failed solve); dd_solved is then None.
         """
+        if self._native is not None:
+            return self._evaluate_native(
+                seat_nesw=seat_nesw,
+                contract=contract,
+                is_decl_vuln=is_decl_vuln,
+                vuln=vuln,
+                auction=auction,
+                own_mask=own_mask,
+                dummy_mask=dummy_mask,
+                decl_mask=decl_mask,
+                dummy_visible=dummy_visible,
+                tricks52=tricks52,
+                current_trick52=current_trick52,
+                models=models,
+                sampler=sampler,
+                dds=dds,
+                rng=rng,
+                play_check=play_check,
+            )
         level, ben_strain_i, cb_strain, doubled, declarer_nesw = _parse_contract_meta(contract)
         dummy_nesw = (declarer_nesw + 2) & 3
 

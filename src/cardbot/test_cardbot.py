@@ -631,6 +631,225 @@ def test_cardbot_play_reward_threshold_override() -> None:
     assert cb_sym.card.code() == c_nn
 
 
+def test_parse_ben_auction_v5() -> None:
+    from cardbot.native import parse_ben_auction_v5
+
+    dealer, calls = parse_ben_auction_v5(
+        ["PAD_START", "PAD_START", "1C", "1N", "X", "XX", "PASS", "7N", "PASS", "PASS", "PASS", "PAD_END"]
+    )
+    assert dealer == 2
+    # scoring.h encoding: 0=Pass, 1=X, 2=XX, 3..37=(lvl-1)*5+cb_strain+3 (C=0,D=1,H=2,S=3,N=4)
+    assert calls == [3, 7, 1, 2, 0, 37, 0, 0, 0]
+
+
+def test_config_backward_compat_and_v4_defaults() -> None:
+    import configparser
+    from cardbot.engine import CardbotConfig
+
+    repo_root = SRC_DIR.parent
+    # Existing ONNX configs must keep ALL v4 native features disabled by default
+    for name in ("cardbot-alone-onnx.conf", "cardbot-blend-onnx.conf", "cardbot_api.conf", "default_api.conf"):
+        conf = configparser.ConfigParser()
+        assert conf.read(str(repo_root / "src" / "config" / name))
+        cfg = CardbotConfig.from_configparser(conf)
+        assert cfg.fast_suit.endswith(".onnx"), f"{name} unexpectedly changed fast_suit={cfg.fast_suit}"
+        assert cfg.belief_suit.endswith(".onnx"), f"{name} unexpectedly changed belief_suit={cfg.belief_suit}"
+        assert cfg.stratified_resample is False
+        assert cfg.weighted_rr is False
+        assert cfg.play_lik_weight == 0.0
+        assert cfg.lead_lik_weight == 0.0
+        assert cfg.lead_carding_weight == 0.0
+        assert cfg.q_blend == 0.0
+        assert cfg.lead_val_q_blend == 0.0
+        assert cfg.auc_model == ""
+        assert cfg.auc_opp_model == ""
+
+    # BENCB.conf uses native C++ v4 .bin play/belief models + BEN's own bidder + v8.2.6 parameters
+    conf = configparser.ConfigParser()
+    assert conf.read(str(repo_root / "src" / "config" / "BENCB.conf"))
+    cfg = CardbotConfig.from_configparser(conf)
+    assert cfg.fast_suit == "models/cardbot/cardbot_v4_q_suit.bin"
+    assert cfg.fast_nt == "models/cardbot/cardbot_v4_q_nt.bin"
+    assert cfg.belief_suit == "models/cardbot/cardbot_v4_belief_suit.bin"
+    assert cfg.belief_nt == "models/cardbot/cardbot_v4_belief_nt.bin"
+    assert cfg.auc_model == ""
+    assert abs(cfg.auc_weight - 0.45) < 1e-9
+    assert abs(cfg.lead_weight - 0.5) < 1e-9
+    assert cfg.lead_lik_weight == 0.0
+    assert cfg.lead_carding_weight == 0.0
+    assert cfg.use_ben_lead_suit_adjust is False
+    assert cfg.worlds == 200
+    assert cfg.stratified_resample is True
+    assert cfg.weighted_rr is True
+    assert cfg.play_weight == 0.0
+    assert cfg.play_lik_weight == 1.0
+    assert abs(cfg.play_lik_temp - 0.55) < 1e-9
+    assert abs(cfg.q_blend - 0.35) < 1e-9
+    assert abs(cfg.def_q_blend - 0.0) < 1e-9
+    assert abs(cfg.nt_q_blend - 0.35) < 1e-9
+    assert abs(cfg.nt_def_q_blend - 0.0) < 1e-9
+    assert abs(cfg.lead_q_blend - 0.50) < 1e-9
+    assert abs(cfg.q_blend_cap - 0.40) < 1e-9
+    assert abs(cfg.lead_val_q_blend - 0.50) < 1e-9
+    assert cfg.lead_val_worlds == 64
+
+
+def test_native_v4_engine_end_to_end() -> None:
+    import configparser
+    from types import SimpleNamespace
+    from cardbot.engine import CardbotConfig, CardbotEngine
+    from cardbot.native import find_library
+
+    repo_root = SRC_DIR.parent
+    if find_library(base_path=str(repo_root)) is None:
+        return  # skip on platforms without prebuilt libcardbot
+
+    conf = configparser.ConfigParser()
+    assert conf.read(str(repo_root / "src" / "config" / "BENCB.conf"))
+    cfg = CardbotConfig.from_configparser(conf)
+    cfg.worlds = 32
+    cfg.lead_val_worlds = 16
+    eng = CardbotEngine(cfg, base_path=str(repo_root))
+    assert eng._native is not None
+    assert eng._has_native_auc is False
+    assert eng._native.has_auc is False
+    assert eng._native.info() == (4, 4, 2, 2)
+
+    # Synthetic 4-hand deal for 4S by South (declarer=2, LHO=3 West on lead, dummy=0 North)
+    # Partition 52 cards cleanly into 4 x 13-card hands
+    rng = np.random.default_rng(2026)
+    perm = rng.permutation(52)
+    hands = [0, 0, 0, 0]
+    for s in range(4):
+        for c in perm[s * 13 : (s + 1) * 13]:
+            hands[s] |= 1 << int(c)
+
+    class _StubDDS:
+        def solve(self, strain_i, leader, cur_trick, hands_pbn, solutions, purpose="play"):
+            # Return legal cards of the active seat with deterministic synthetic tricks
+            out = {}
+            nw = len(hands_pbn)
+            # Determine legal cards from own_mask passed to test
+            for cb_c in range(52):
+                if (active_legal >> cb_c) & 1:
+                    out[cb_card_to_ben(cb_c)] = [7] * nw
+            return out
+
+    stub_models_imp = SimpleNamespace(bidder_model=None, opponent_model=None, binfo_model=None, matchpoint=False, n_cards_bidding=24)
+    stub_models_mp = SimpleNamespace(bidder_model=None, opponent_model=None, binfo_model=None, matchpoint=True, n_cards_bidding=24)
+    auction = ["PAD_START", "PAD_START", "1S", "PASS", "2S", "PASS", "4S", "PASS", "PASS", "PASS"]
+
+    # 1. Opening lead (ply 0, LHO=3, IMP & MP, exercises BV5B 3-seat bdraw + SIR + WRR + lqb + lvqb)
+    active_legal = hands[3]
+    for models_obj in (stub_models_imp, stub_models_mp):
+        ev0 = eng._evaluate(
+            seat_nesw=3,
+            contract="4SS",
+            is_decl_vuln=True,
+            vuln=[True, False],
+            auction=auction,
+            own_mask=hands[3],
+            dummy_mask=0,
+            decl_mask=0,
+            dummy_visible=False,
+            tricks52=[],
+            current_trick52=[],
+            models=models_obj,
+            sampler=None,
+            dds=_StubDDS(),
+            rng=np.random.default_rng(7),
+        )
+        assert ev0.fallback is None
+        assert ev0.move_scores is not None and len(ev0.move_scores) == 13
+        assert abs(float(ev0.weights.sum()) - 1.0) < 1e-9
+        assert all(math.isfinite(v) for v in ev0.move_scores.values())
+        assert len(eng.review_samples(ev0, 5)) == 5
+
+    # 2. Midgame (ply 4 after 1 complete trick, exercises play_lik + SIR + WRR + capped qb)
+    # Play one valid trick: W leads, N/E/S follow suit (or lowest card if void)
+    t0_cb = []
+    cur_h = list(hands)
+    led_su = -1
+    for pos_i in range(4):
+        s = (3 + pos_i) & 3
+        m = cur_h[s]
+        if pos_i > 0:
+            in_su = m & (0x1FFF << (led_su * 13))
+            if in_su:
+                m = in_su
+        c = (m & -m).bit_length() - 1
+        if pos_i == 0:
+            led_su = c // 13
+        cur_h[s] ^= 1 << c
+        t0_cb.append(c)
+    wi = trick_winner_idx(t0_cb, 3)
+    nxt_seat = (3 + wi) & 3
+    tricks52 = [[cb_card_to_ben(c) for c in t0_cb]]
+    active_legal = cur_h[nxt_seat]
+
+    for models_obj in (stub_models_imp, stub_models_mp):
+        ev4 = eng._evaluate(
+            seat_nesw=nxt_seat,
+            contract="4SS",
+            is_decl_vuln=True,
+            vuln=[True, False],
+            auction=auction,
+            own_mask=cur_h[nxt_seat],
+            dummy_mask=cur_h[0],
+            decl_mask=cur_h[2] if nxt_seat in (0, 2) else 0,
+            dummy_visible=True,
+            tricks52=tricks52,
+            current_trick52=[],
+            models=models_obj,
+            sampler=None,
+            dds=_StubDDS(),
+            rng=np.random.default_rng(11),
+        )
+        assert ev4.fallback is None
+        assert ev4.move_scores is not None and len(ev4.move_scores) == 12
+        assert abs(float(ev4.weights.sum()) - 1.0) < 1e-9
+        assert all(math.isfinite(v) for v in ev4.move_scores.values())
+        s32 = eng.fast_scores_nn(ev4, 32)
+        assert s32.shape == (32,) and float(s32.max()) > 0.0
+
+    # 3. Verify _resolve_model_path_with_tag preserves '@sys' suffix cleanly
+    from cardbot.engine import _resolve_model_path_with_tag
+    full_spec, file_path = _resolve_model_path_with_tag("models/cardbot/cardbot_v4_auc.bin@21gf", str(repo_root))
+    assert full_spec.endswith("cardbot_v4_auc.bin@21gf")
+    assert file_path.endswith("cardbot_v4_auc.bin")
+
+    eng._native.close()
+
+
+def test_native_v4_fallback_to_onnx_v3() -> None:
+    """When libcardbot cannot be loaded, BENCB.conf must fall back cleanly to ONNX v3 instead of crashing."""
+    import configparser
+    import os
+    from cardbot.engine import CardbotConfig, CardbotEngine
+
+    repo_root = SRC_DIR.parent
+    conf = configparser.ConfigParser()
+    assert conf.read(str(repo_root / "src" / "config" / "BENCB.conf"))
+    cfg = CardbotConfig.from_configparser(conf, default_play_weight=0.5)
+    assert cfg.fast_suit.endswith(".bin")
+
+    old_env = os.environ.get("BEN_CARDBOT_LIB")
+    try:
+        os.environ["BEN_CARDBOT_LIB"] = "/nonexistent/path/to/libcardbot.so"
+        eng = CardbotEngine(cfg, base_path=str(repo_root))
+    finally:
+        if old_env is None:
+            os.environ.pop("BEN_CARDBOT_LIB", None)
+        else:
+            os.environ["BEN_CARDBOT_LIB"] = old_env
+
+    assert eng._native is None, "Expected fallback to pure-Python ONNX v3 backend"
+    assert eng.cfg.fast_suit.endswith("cardbot_v3_fast_suit.onnx")
+    assert eng.cfg.play_weight == 0.5
+    assert eng.cfg.suit_belief_temp == 2.0 and eng.cfg.nt_belief_temp == 1.0
+    assert eng.cfg.use_ben_lead_suit_adjust is True
+
+
 if __name__ == "__main__":
     test_card_and_suit_roundtrip()
     test_trick_winner()
@@ -647,4 +866,8 @@ if __name__ == "__main__":
     test_mask_bidinfo_states()
     test_select_lead_card_in_suit()
     test_rich_encoder_shapes_and_auction()
+    test_parse_ben_auction_v5()
+    test_config_backward_compat_and_v4_defaults()
+    test_native_v4_engine_end_to_end()
+    test_native_v4_fallback_to_onnx_v3()
     print("All cardbot unit tests passed!")

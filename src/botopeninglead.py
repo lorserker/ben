@@ -116,7 +116,10 @@ class BotLead:
             return ev.fallback
 
         contract = bidding.get_contract(auction)
-        suit_adjust = self._opening_lead_suit_adjust(auction, contract)
+        use_cb_scores = getattr(ev, 'move_scores', None) is not None
+        cb_cfg = getattr(self.models.cardbot, 'cfg', None)
+        use_suit_adj = (not use_cb_scores) or getattr(cb_cfg, 'use_ben_lead_suit_adjust', True)
+        suit_adjust = self._opening_lead_suit_adjust(auction, contract) if use_suit_adj else [0.0, 0.0, 0.0, 0.0]
         candidate_cards, who = cardscoring.score_cardbot_lead(ev, contract, self.vuln, self.models.matchpoint, suit_adjust)
 
         # Cardbot picks the suit; BEN's lead conventions pick the card within it

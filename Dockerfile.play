@@ -52,6 +52,8 @@ COPY bin/dds3-linux /app/bin/dds3-linux/
 # bridge-solver, BEN's double-dummy solver where it is built (dds3 is the fallback)
 COPY bin/bsolver/linux-x64 /app/bin/bsolver/linux-x64/
 COPY bin/bsolver/linux-arm64 /app/bin/bsolver/linux-arm64/
+# cardbot v4 native C++ backend (used by config/BENCB.conf)
+ADD bin/cardbot /app/bin/cardbot/
 ADD bin/BBA/linux /app/bin/BBA/linux/
 ADD bin/BGA/linux /app/bin/BGA/linux/
 

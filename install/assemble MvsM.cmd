@@ -42,8 +42,9 @@ robocopy ..\models\TF2Models "MvsM\models\TF2Models" Contract*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" Trick*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" SD_*
 robocopy ..\models\TF2Models "MvsM\models\TF2Models" RPDD_*
-rem cardbot (config\BENCB.conf): the v3.0 ONNX models
+rem cardbot: v3.0 ONNX models and v4.0 native C++ models (config\BENCB.conf)
 robocopy ..\models\onnx "MvsM\models\onnx" cardbot_v3_*
+robocopy ..\models\cardbot "MvsM\models\cardbot" cardbot_v4_*
 robocopy dist\TMCGUI "MvsM" /E
 robocopy dist\table_manager_client "MvsM" /E
 robocopy dist\table_manager_client\_internal\bin "MvsM\bin" /E
