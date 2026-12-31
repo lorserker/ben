@@ -102,31 +102,7 @@ use_real_imp_or_mp = conf.getboolean("cardplay", "use_real_imp_or_mp", fallback=
 reward_lead_partner_suit = conf.getfloat("adjustments", "reward_lead_partner_suit", fallback=0.5)
 trump_lead_penalty = [float(x) for x in conf.get("adjustments", "trump_lead_penalty", fallback="[0.2, 0.2, 0.5, 0.2]").strip("[]").split(",") if x.strip()]
 
-engine = CardbotEngine(CardbotConfig(
-    fast_suit=conf.get("cardbot", "fast_suit"),
-    fast_nt=conf.get("cardbot", "fast_nt"),
-    belief_suit=conf.get("cardbot", "belief_suit"),
-    belief_nt=conf.get("cardbot", "belief_nt"),
-    worlds=conf.getint("cardbot", "worlds", fallback=200),
-    pool=conf.getint("cardbot", "pool", fallback=6),
-    lead_pool=conf.getint("cardbot", "lead_pool", fallback=0),
-    lead_belief_temp=conf.getfloat("cardbot", "lead_belief_temp", fallback=0.0),
-    pip_pool=conf.get("cardbot", "pip_pool", fallback="sum").strip(),
-    auc_weight=conf.getfloat("cardbot", "auc_weight", fallback=0.45),
-    auc_weight_opponents=(conf.getfloat("cardbot", "auc_weight_opponents")
-                          if conf.has_option("cardbot", "auc_weight_opponents") else None),
-    mask_bidinfo=conf.get("cardbot", "mask_bidinfo", fallback="off"),
-    belief_weight=conf.getfloat("cardbot", "belief_weight", fallback=0.25),
-    fourth_hand_logic=conf.getboolean("cardbot", "fourth_hand_logic", fallback=False),
-    lead_weight=conf.getfloat("cardbot", "lead_weight", fallback=0.0),
-    lead_floor=conf.getfloat("cardbot", "lead_floor", fallback=1e-3),
-    suit_belief_temp=conf.getfloat("cardbot", "suit_belief_temp", fallback=2.0),
-    nt_belief_temp=conf.getfloat("cardbot", "nt_belief_temp", fallback=1.0),
-    policy_blend=conf.getfloat("cardbot", "policy_blend", fallback=0.04),
-    overrule_z=conf.getfloat("cardbot", "overrule_z", fallback=-1.0),
-    overrule_margin=conf.getfloat("cardbot", "overrule_margin", fallback=0.05),
-    ort_threads=conf.getint("cardbot", "ort_threads", fallback=1),
-), base_path=base_path)
+engine = CardbotEngine(CardbotConfig.from_configparser(conf, default_play_weight=0.0), base_path=base_path)
 sample_hands_for_review = conf.getint("cardbot", "sample_hands_for_review", fallback=20)
 
 # DDS_MAX_THREADS in the environment overrides the conf, so a container on a small host can be sized

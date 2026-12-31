@@ -399,13 +399,28 @@ class CardPlayer:
         role 'blend': merged with BEN's own DD result as PIMC is, cardbot weighing cardbot_weight.
         The card is then chosen as after PIMC: claims, NN tie-breaks and carding included.
         """
-        play_check = self.cardbot_play_check(trick_i, leader_i, current_trick52, tricks52)
+        play_check = None
+        cb_cfg = getattr(self.models.cardbot, 'cfg', None)
+        if cb_cfg is None or cb_cfg.play_weight > 0.0:
+            play_check = self.cardbot_play_check(trick_i, leader_i, current_trick52, tricks52)
         with ModelTimer.time_call('cardbot'):
             ev = self.models.cardbot.evaluate_play(self, current_trick52, tricks52, play_check=play_check)
         if ev.fallback is not None:
             return ev.fallback
-        # Cardbot's worlds are far from equally likely: always weigh them, the making chance too
-        cardbot_cards, claims = self.score_dd_solved(ev.dd_solved, ev.weights, True, weighted_make=True)
+        use_cb_scores = getattr(ev, 'move_scores', None) is not None and self.models.use_real_imp_or_mp
+        if use_cb_scores:
+            cardbot_cards = {}
+            for c52 in ev.dd_solved.keys():
+                et = round(float(ev.exp_tricks_cb.get(c52, 0.0)), 3)
+                sc = round(float(ev.move_scores.get(c52, 0.0)), 3)
+                pm = round(float(ev.p_make_cb.get(c52, 0.0)), 3)
+                cardbot_cards[c52] = (et, sc, pm, "")
+            max_value = round(max(v[0] for v in cardbot_cards.values()), 1)
+            claim_cards = [k for k, v in cardbot_cards.items() if abs(v[0] - max_value) <= 0.0001]
+            claims = (claim_cards, max_value)
+        else:
+            # Cardbot's worlds are far from equally likely: always weigh them, the making chance too
+            cardbot_cards, claims = self.score_dd_solved(ev.dd_solved, ev.weights, True, weighted_make=True)
         if self.verbose:
             print("Cardbot result:")
             print("\n".join(f"{Card.from_code(k)}: {v}" for k, v in cardbot_cards.items()))
@@ -423,7 +438,8 @@ class CardPlayer:
             quality = ev.quality
             engine = "Cardbot"
         play_reward_threshold_NN = getattr(self.models, 'cardbot_play_reward_threshold_NN', None)
-        return self.pick_card_after_pimc_eval(trick_i, leader_i, current_trick52, tricks52, players_states, merged, None, quality, samples, play_status, self.missing_cards, claims, shown_out_suits, card_scores_nn, engine=engine, play_reward_threshold_NN=play_reward_threshold_NN)
+        mp_dec = 2 if use_cb_scores else 0
+        return self.pick_card_after_pimc_eval(trick_i, leader_i, current_trick52, tricks52, players_states, merged, None, quality, samples, play_status, self.missing_cards, claims, shown_out_suits, card_scores_nn, engine=engine, play_reward_threshold_NN=play_reward_threshold_NN, mp_decimals=mp_dec)
 
     def play_card(self, trick_i, leader_i, current_trick52, tricks52, players_states, worlds, bidding_scores, quality, probability_of_occurence, shown_out_suits, play_status, lead_scores, play_scores, logical_play_scores, discard_scores, features):
         role = cardbot_role(self.models, self.player_i, trick_i)
@@ -958,7 +974,7 @@ class CardPlayer:
             print("Trump adjust", trump_adjust)
         return trump_adjust
 
-    def pick_card_after_pimc_eval(self, trick_i, leader_i, current_trick, tricks52,  players_states, card_dd, bidding_scores, quality, samples, play_status, missing_cards, claim, shown_out_suits, card_scores_nn, engine=None, play_reward_threshold_NN=None):
+    def pick_card_after_pimc_eval(self, trick_i, leader_i, current_trick, tricks52,  players_states, card_dd, bidding_scores, quality, samples, play_status, missing_cards, claim, shown_out_suits, card_scores_nn, engine=None, play_reward_threshold_NN=None, mp_decimals=0):
         if play_reward_threshold_NN is None:
             play_reward_threshold_NN = self.models.play_reward_threshold_NN
         bad_play = []
@@ -1029,7 +1045,7 @@ class CardPlayer:
                 if card52 in bad_play:
                     adjust_card += -0.2            
 
-            card = self.create_card(suit_adjust, card52, e_tricks, e_score, e_make, msg, adjust_card, insta_score)
+            card = self.create_card(suit_adjust, card52, e_tricks, e_score, e_make, msg, adjust_card, insta_score, mp_decimals=mp_decimals)
 
             # For now we want lowest card first - in deck it is from A->2 so highest value is lowest card
             if (card52 > current_suit) and (insta_score == current_insta_score) and (card52 // 13 == current_suit // 13):
@@ -1336,14 +1352,14 @@ class CardPlayer:
         outcomes = (self._opponents_win_trick(self._pbn_without(pbn, seat, c), leader_i, trick + [c]) for c in options)
         return any(outcomes) if seat % 2 == 0 else all(outcomes)
 
-    def create_card(self, suit_adjust, card52, e_tricks, e_score, e_make, msg, adjust_card, insta_score):
+    def create_card(self, suit_adjust, card52, e_tricks, e_score, e_make, msg, adjust_card, insta_score, mp_decimals=0):
         card = CandidateCard(
                     card=Card.from_code(card52),
                     insta_score=insta_score,
                     expected_tricks_dd=round(e_tricks + adjust_card,3),
                     p_make_contract=e_make,
                     **({
-                        "expected_score_mp": round(e_score + 20 * suit_adjust[card52 // 13],0)
+                        "expected_score_mp": round(e_score + 20 * suit_adjust[card52 // 13], mp_decimals)
                     } if self.models.matchpoint and self.models.use_real_imp_or_mp else
                     {
                         "expected_score_imp": round(e_score + adjust_card,2)

@@ -127,14 +127,18 @@ def score_cardbot_lead(ev, contract, vuln, matchpoint, suit_adjust):
     import scoring
     from cardbot.encoder import cb_card_to_ben
 
-    scores_by_trick = scoring.contract_scores_by_trick(contract, tuple(vuln))
-    real_scores = calculate.calculate_score(ev.dd_solved, 0, 0, scores_by_trick)
-    if matchpoint:
-        mp_scores = calculate.calculate_mp_score_probability(real_scores, ev.weights)
-        imp_scores = None
+    if getattr(ev, 'move_scores', None) is not None:
+        mp_scores = ev.move_scores if matchpoint else None
+        imp_scores = None if matchpoint else ev.move_scores
     else:
-        mp_scores = None
-        imp_scores = calculate.calculate_imp_score(real_scores, weights=ev.weights)
+        scores_by_trick = scoring.contract_scores_by_trick(contract, tuple(vuln))
+        real_scores = calculate.calculate_score(ev.dd_solved, 0, 0, scores_by_trick)
+        if matchpoint:
+            mp_scores = calculate.calculate_mp_score_probability(real_scores, ev.weights)
+            imp_scores = None
+        else:
+            mp_scores = None
+            imp_scores = calculate.calculate_imp_score(real_scores, weights=ev.weights)
 
     level = int(contract[0])
     tricks_needed_to_set = 13 - (level + 6) + 1

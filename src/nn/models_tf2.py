@@ -686,33 +686,7 @@ class Models:
         models.cardbot = None
         if any(models.cardbot_sides.values()):
             from cardbot import CardbotConfig, CardbotEngine
-            cb_cfg = CardbotConfig(
-                fast_suit=conf.get('cardbot', 'fast_suit', fallback='models/onnx/cardbot_v3_fast_suit.onnx'),
-                fast_nt=conf.get('cardbot', 'fast_nt', fallback='models/onnx/cardbot_v3_fast_nt.onnx'),
-                belief_suit=conf.get('cardbot', 'belief_suit', fallback='models/onnx/cardbot_v3_belief_suit.onnx'),
-                belief_nt=conf.get('cardbot', 'belief_nt', fallback='models/onnx/cardbot_v3_belief_nt.onnx'),
-                worlds=conf.getint('cardbot', 'worlds', fallback=200),
-                pool=conf.getint('cardbot', 'pool', fallback=6),
-                lead_pool=conf.getint('cardbot', 'lead_pool', fallback=0),
-                lead_belief_temp=conf.getfloat('cardbot', 'lead_belief_temp', fallback=0.0),
-                pip_pool=conf.get('cardbot', 'pip_pool', fallback='sum').strip(),
-                auc_weight=conf.getfloat('cardbot', 'auc_weight', fallback=0.45),
-                auc_weight_opponents=(conf.getfloat('cardbot', 'auc_weight_opponents')
-                                      if conf.has_option('cardbot', 'auc_weight_opponents') else None),
-                mask_bidinfo=conf.get('cardbot', 'mask_bidinfo', fallback='off'),
-                belief_weight=conf.getfloat('cardbot', 'belief_weight', fallback=0.25),
-                play_weight=conf.getfloat('cardbot', 'play_weight', fallback=0.5),
-                play_floor=conf.getfloat('cardbot', 'play_floor', fallback=1e-3),
-                fourth_hand_logic=conf.getboolean('cardbot', 'fourth_hand_logic', fallback=False),
-                lead_weight=conf.getfloat('cardbot', 'lead_weight', fallback=0.0),
-                lead_floor=conf.getfloat('cardbot', 'lead_floor', fallback=1e-3),
-                suit_belief_temp=conf.getfloat('cardbot', 'suit_belief_temp', fallback=2.0),
-                nt_belief_temp=conf.getfloat('cardbot', 'nt_belief_temp', fallback=1.0),
-                policy_blend=conf.getfloat('cardbot', 'policy_blend', fallback=0.04),
-                overrule_z=conf.getfloat('cardbot', 'overrule_z', fallback=-1.0),
-                overrule_margin=conf.getfloat('cardbot', 'overrule_margin', fallback=0.05),
-                ort_threads=conf.getint('cardbot', 'ort_threads', fallback=1),
-            )
+            cb_cfg = CardbotConfig.from_configparser(conf, default_play_weight=0.5)
             models.cardbot = CardbotEngine(cb_cfg, base_path=base_path)
         return models
 
