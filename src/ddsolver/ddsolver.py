@@ -365,7 +365,7 @@ class DDSolver:
 
     def print_dd_results(self, dd_solved, print_result=True, xcards=False):
         print("DD Result\n".join(
-            f"{Card.from_code(int(k))}: [{', '.join(f'{x:>2}' for x in v[:20])}{' ]' if len(v) <= 20 else ' ...]'}"
+            f"{Card.from_code(int(k), xcards)}: [{', '.join(f'{x:>2}' for x in v[:20])}{' ]' if len(v) <= 20 else ' ...]'}"
             for k, v in dd_solved.items()
         ))
 

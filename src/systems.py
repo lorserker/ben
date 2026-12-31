@@ -314,6 +314,7 @@ class Systems:
                 # No card for our calls, so BBA can't take part
                 request_models.use_bba = False
                 request_models.consult_bba = False
+                request_models.use_bba_rollout = False
                 request_models.use_bba_to_count_aces = False
         if requested["theirSystem"]:
             system = self._system("theirSystem", requested["theirSystem"], must_play=False)
