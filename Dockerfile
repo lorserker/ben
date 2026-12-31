@@ -32,6 +32,8 @@ ADD src/alphamju /app/alphamju/
 ADD src/ace /app/ace/
 ADD src/bba /app/bba/
 ADD src/pimc /app/pimc/
+# cardbot: sample.py and botcardplayer.py import it at start-up
+ADD src/cardbot /app/cardbot/
 ADD src/suitc /app/suitc/
 ADD src/openinglead /app/openinglead/
 # bin/ includes the DDS 3.1.0 solver extension under bin/dds3-linux/.

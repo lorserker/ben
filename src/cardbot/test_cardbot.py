@@ -648,7 +648,7 @@ def test_config_backward_compat_and_v4_defaults() -> None:
 
     repo_root = SRC_DIR.parent
     # Existing ONNX configs must keep ALL v4 native features disabled by default
-    for name in ("cardbot-alone-onnx.conf", "cardbot-blend-onnx.conf", "cardbot_api.conf", "default_api.conf"):
+    for name in ("cardbot-alone-onnx.conf", "cardbot-blend-onnx.conf", "cardbot_api.conf"):
         conf = configparser.ConfigParser()
         assert conf.read(str(repo_root / "src" / "config" / name))
         cfg = CardbotConfig.from_configparser(conf)
@@ -664,34 +664,35 @@ def test_config_backward_compat_and_v4_defaults() -> None:
         assert cfg.auc_model == ""
         assert cfg.auc_opp_model == ""
 
-    # BENCB.conf uses native C++ v4 .bin play/belief models + BEN's own bidder + v8.2.6 parameters
-    conf = configparser.ConfigParser()
-    assert conf.read(str(repo_root / "src" / "config" / "BENCB.conf"))
-    cfg = CardbotConfig.from_configparser(conf)
-    assert cfg.fast_suit == "models/cardbot/cardbot_v4_q_suit.bin"
-    assert cfg.fast_nt == "models/cardbot/cardbot_v4_q_nt.bin"
-    assert cfg.belief_suit == "models/cardbot/cardbot_v4_belief_suit.bin"
-    assert cfg.belief_nt == "models/cardbot/cardbot_v4_belief_nt.bin"
-    assert cfg.auc_model == ""
-    assert abs(cfg.auc_weight - 0.45) < 1e-9
-    assert abs(cfg.lead_weight - 0.5) < 1e-9
-    assert cfg.lead_lik_weight == 0.0
-    assert cfg.lead_carding_weight == 0.0
-    assert cfg.use_ben_lead_suit_adjust is False
-    assert cfg.worlds == 200
-    assert cfg.stratified_resample is True
-    assert cfg.weighted_rr is True
-    assert cfg.play_weight == 0.0
-    assert cfg.play_lik_weight == 1.0
-    assert abs(cfg.play_lik_temp - 0.55) < 1e-9
-    assert abs(cfg.q_blend - 0.35) < 1e-9
-    assert abs(cfg.def_q_blend - 0.0) < 1e-9
-    assert abs(cfg.nt_q_blend - 0.35) < 1e-9
-    assert abs(cfg.nt_def_q_blend - 0.0) < 1e-9
-    assert abs(cfg.lead_q_blend - 0.50) < 1e-9
-    assert abs(cfg.q_blend_cap - 0.40) < 1e-9
-    assert abs(cfg.lead_val_q_blend - 0.50) < 1e-9
-    assert cfg.lead_val_worlds == 64
+    # BENCB.conf, Muppet.conf and default_api.conf (playEngine=BENCB) use native C++ v4 .bin play/belief models + BEN's own bidder + v8.2.6 parameters
+    for name in ("BENCB.conf", "Muppet.conf", "default_api.conf"):
+        conf = configparser.ConfigParser()
+        assert conf.read(str(repo_root / "src" / "config" / name))
+        cfg = CardbotConfig.from_configparser(conf)
+        assert cfg.fast_suit == "models/cardbot/cardbot_v4_q_suit.bin"
+        assert cfg.fast_nt == "models/cardbot/cardbot_v4_q_nt.bin"
+        assert cfg.belief_suit == "models/cardbot/cardbot_v4_belief_suit.bin"
+        assert cfg.belief_nt == "models/cardbot/cardbot_v4_belief_nt.bin"
+        assert cfg.auc_model == ""
+        assert abs(cfg.auc_weight - 0.45) < 1e-9
+        assert abs(cfg.lead_weight - 0.5) < 1e-9
+        assert cfg.lead_lik_weight == 0.0
+        assert cfg.lead_carding_weight == 0.0
+        assert cfg.use_ben_lead_suit_adjust is False
+        assert cfg.worlds == 200
+        assert cfg.stratified_resample is True
+        assert cfg.weighted_rr is True
+        assert cfg.play_weight == 0.0
+        assert cfg.play_lik_weight == 1.0
+        assert abs(cfg.play_lik_temp - 0.55) < 1e-9
+        assert abs(cfg.q_blend - 0.35) < 1e-9
+        assert abs(cfg.def_q_blend - 0.0) < 1e-9
+        assert abs(cfg.nt_q_blend - 0.35) < 1e-9
+        assert abs(cfg.nt_def_q_blend - 0.0) < 1e-9
+        assert abs(cfg.lead_q_blend - 0.50) < 1e-9
+        assert abs(cfg.q_blend_cap - 0.40) < 1e-9
+        assert abs(cfg.lead_val_q_blend - 0.50) < 1e-9
+        assert cfg.lead_val_worlds == 64
 
 
 def test_native_v4_engine_end_to_end() -> None:
