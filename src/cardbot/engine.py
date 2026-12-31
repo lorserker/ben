@@ -1,8 +1,7 @@
-"""Pure Python + ONNX card-play engine (bridge-bot / cardbot-framework) for BEN.
+"""Card-play engine (native C++ v4 or pure Python + ONNX v1-v3) for BEN.
 
-Source, benchmarks & model training (Apache-2.0):
-  - https://github.com/frigoow/bridge-bot
-  - https://github.com/frigoow/cardbot-framework
+Native C++ inference source & build steps (Apache-2.0): src/cardbot/cpp/
+Generic framework headers (Apache-2.0): https://github.com/frigoow/cardbot-framework
 
 Drop-in optional card-play backend using:
   - Distilled FastPolicy MLP (suit & NT ONNX, ~1.7 MB each)
@@ -15,7 +14,8 @@ Drop-in optional card-play backend using:
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -362,20 +362,61 @@ class CardbotEngine:
                     )
                 return full_spec
 
-            self._native = NativeCardbotBackend(
-                suit_q_path=_req(cfg.fast_suit),
-                nt_q_path=_req(cfg.fast_nt),
-                suit_belief_path=_req(cfg.belief_suit) if cfg.belief_suit else None,
-                nt_belief_path=_req(cfg.belief_nt) if cfg.belief_nt else None,
-                threads=max(1, int(cfg.native_threads)),
-                base_path=base_path,
-            )
-            if cfg.auc_model or cfg.auc_opp_model:
-                par_spec = _req_tagged(cfg.auc_model) if cfg.auc_model else None
-                opp_spec = _req_tagged(cfg.auc_opp_model) if cfg.auc_opp_model else None
-                self._native.load_auc(par_spec, opp_spec)
-                self._has_native_auc = True
-            return
+            try:
+                self._native = NativeCardbotBackend(
+                    suit_q_path=_req(cfg.fast_suit),
+                    nt_q_path=_req(cfg.fast_nt),
+                    suit_belief_path=_req(cfg.belief_suit) if cfg.belief_suit else None,
+                    nt_belief_path=_req(cfg.belief_nt) if cfg.belief_nt else None,
+                    threads=max(1, int(cfg.native_threads)),
+                    base_path=base_path,
+                )
+                if cfg.auc_model or cfg.auc_opp_model:
+                    par_spec = _req_tagged(cfg.auc_model) if cfg.auc_model else None
+                    opp_spec = _req_tagged(cfg.auc_opp_model) if cfg.auc_opp_model else None
+                    self._native.load_auc(par_spec, opp_spec)
+                    self._has_native_auc = True
+                return
+            except (FileNotFoundError, OSError, RuntimeError) as exc:
+                v3_paths = (
+                    "models/onnx/cardbot_v3_fast_suit.onnx",
+                    "models/onnx/cardbot_v3_fast_nt.onnx",
+                    "models/onnx/cardbot_v3_belief_suit.onnx",
+                    "models/onnx/cardbot_v3_belief_nt.onnx",
+                )
+                if all(os.path.exists(_resolve_model_path(p, base_path)) for p in v3_paths):
+                    sys.stderr.write(
+                        f"Warning: cardbot v4 native backend unavailable ({exc}); falling back to ONNX v3.\n"
+                    )
+                    self._native = None
+                    self._has_native_auc = False
+                    cfg = replace(
+                        cfg,
+                        fast_suit=v3_paths[0],
+                        fast_nt=v3_paths[1],
+                        belief_suit=v3_paths[2],
+                        belief_nt=v3_paths[3],
+                        play_weight=cfg.play_weight if cfg.play_weight > 0.0 else 0.5,
+                        play_lik_weight=0.0,
+                        lead_lik_weight=0.0,
+                        lead_carding_weight=0.0,
+                        stratified_resample=False,
+                        suit_belief_temp=2.0,
+                        nt_belief_temp=1.0,
+                        weighted_rr=False,
+                        q_blend=0.0,
+                        def_q_blend=0.0,
+                        nt_q_blend=0.0,
+                        nt_def_q_blend=0.0,
+                        lead_q_blend=0.0,
+                        lead_val_q_blend=0.0,
+                        use_ben_lead_suit_adjust=True,
+                        auc_model="",
+                        auc_opp_model="",
+                    )
+                    self.cfg = cfg
+                else:
+                    raise
 
         import onnxruntime as ort
 

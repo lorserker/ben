@@ -1,13 +1,14 @@
-"""ctypes wrapper for the native C++ CardBot v4/v5 card-play engine (libcardbot).
+"""ctypes wrapper for the native C++ CardBot v4 card-play engine (libcardbot).
 
 Follows BEN's bridge-solver convention (src/ddsolver/bsolver.py):
   - Prebuilt shared libraries live in bin/cardbot/<platform>-<arch>/
     (linux-x64/libcardbot.so, linux-arm64/libcardbot.so,
-     macos-arm64/libcardbot.dylib, windows-x64/cardbot.dll).
+     macos-arm64/libcardbot.dylib, macos-x64/libcardbot.dylib,
+     windows-x64/cardbot.dll).
   - BEN_CARDBOT_LIB=<path> overrides library discovery.
   - Python-version independent flat C ABI (zero pybind11 / ONNX Runtime dependency).
 
-Source (Apache-2.0): https://github.com/frigoow/bridge-bot
+C++ source and build instructions (Apache-2.0): src/cardbot/cpp/
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import ctypes as C
 import os
 import platform
+import subprocess
 import sys
 from typing import Any
 
@@ -179,6 +181,33 @@ class CbFullSelectConfig(C.Structure):
     ]
 
 
+def _cpu_supports_avx2() -> bool:
+    """Return False if running on an x86-64 CPU known to lack AVX2 (avoids SIGILL on prebuilt x64 libs)."""
+    machine = platform.machine().lower()
+    if machine not in ("x86_64", "amd64", "x64"):
+        return True
+    try:
+        if sys.platform.startswith("linux"):
+            with open("/proc/cpuinfo", "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if line.lower().startswith("flags"):
+                        return "avx2" in line.lower().split()
+        elif sys.platform == "darwin":
+            out = subprocess.check_output(
+                ["sysctl", "-n", "machdep.cpu.leaf7_features"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2,
+            )
+            return "avx2" in out.lower().split()
+        elif sys.platform == "win32":
+            # PF_AVX2_INSTRUCTIONS_AVAILABLE == 40 on Windows 10/11
+            return bool(C.windll.kernel32.IsProcessorFeaturePresent(40))
+    except Exception:
+        return True
+    return True
+
+
 def _platform_dir() -> tuple[str, str]:
     machine = platform.machine().lower()
     arch = "arm64" if machine in ("arm64", "aarch64") else "x64"
@@ -282,6 +311,8 @@ class NativeCardbotBackend:
         threads: int = 4,
         base_path: str | None = None,
     ) -> None:
+        if not os.getenv("BEN_CARDBOT_LIB") and not _cpu_supports_avx2():
+            raise OSError("CPU does not support AVX2 required by prebuilt x86-64 libcardbot")
         lib_path = find_library(base_path=base_path)
         if not lib_path:
             sub, name = _platform_dir()
@@ -289,6 +320,8 @@ class NativeCardbotBackend:
                 f"Native cardbot library not found for {sub} ({name}). "
                 f"Expected under bin/cardbot/{sub}/{name} (or set BEN_CARDBOT_LIB)."
             )
+        if not os.path.isfile(lib_path):
+            raise FileNotFoundError(f"Native cardbot library not found: {lib_path}")
         self.lib_path = lib_path
         self.lib = _bind_lib(lib_path)
         abi = int(self.lib.cb_abi_version())

@@ -821,6 +821,35 @@ def test_native_v4_engine_end_to_end() -> None:
     eng._native.close()
 
 
+def test_native_v4_fallback_to_onnx_v3() -> None:
+    """When libcardbot cannot be loaded, BENCB.conf must fall back cleanly to ONNX v3 instead of crashing."""
+    import configparser
+    import os
+    from cardbot.engine import CardbotConfig, CardbotEngine
+
+    repo_root = SRC_DIR.parent
+    conf = configparser.ConfigParser()
+    assert conf.read(str(repo_root / "src" / "config" / "BENCB.conf"))
+    cfg = CardbotConfig.from_configparser(conf, default_play_weight=0.5)
+    assert cfg.fast_suit.endswith(".bin")
+
+    old_env = os.environ.get("BEN_CARDBOT_LIB")
+    try:
+        os.environ["BEN_CARDBOT_LIB"] = "/nonexistent/path/to/libcardbot.so"
+        eng = CardbotEngine(cfg, base_path=str(repo_root))
+    finally:
+        if old_env is None:
+            os.environ.pop("BEN_CARDBOT_LIB", None)
+        else:
+            os.environ["BEN_CARDBOT_LIB"] = old_env
+
+    assert eng._native is None, "Expected fallback to pure-Python ONNX v3 backend"
+    assert eng.cfg.fast_suit.endswith("cardbot_v3_fast_suit.onnx")
+    assert eng.cfg.play_weight == 0.5
+    assert eng.cfg.suit_belief_temp == 2.0 and eng.cfg.nt_belief_temp == 1.0
+    assert eng.cfg.use_ben_lead_suit_adjust is True
+
+
 if __name__ == "__main__":
     test_card_and_suit_roundtrip()
     test_trick_winner()
@@ -840,4 +869,5 @@ if __name__ == "__main__":
     test_parse_ben_auction_v5()
     test_config_backward_compat_and_v4_defaults()
     test_native_v4_engine_end_to_end()
+    test_native_v4_fallback_to_onnx_v3()
     print("All cardbot unit tests passed!")
