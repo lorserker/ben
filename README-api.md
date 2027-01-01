@@ -347,7 +347,9 @@ The parameters of `/bid`, `/lead` or `/play` for the same seat, plus `count` (1 
 position follows from them: an open auction is a bid, a finished one with no card played the opening
 lead, otherwise play (`dummy` required, asked on the seat's turn, as declarer when playing from dummy).
 Answers up to `count` deals from BEN's sampler: its auction sampler for a bid or the lead, its play
-sampler (as `/play` would roll out) for play. Nothing is played.
+sampler (as `/play` would roll out) for play. Where CardBot plays the card (`playEngine=BENCB`, or a config with
+`[cardbot]` on) the play worlds are CardBot's own, the likeliest first, at most its `worlds` setting (200); for a
+forced card, where CardBot draws none, they are BEN's. Nothing is played.
 
 ```json
 {
@@ -359,7 +361,8 @@ sampler (as `/play` would roll out) for play. Nothing is played.
 
 Each `deal` is a PBN deal string with every hand's original 13 cards. Cards BEN does not tell apart
 (7 and lower) are `x`, except the seat's own and dummy's cards and the cards already played. `weight`
-is the auction's fit for the deal (BEN's bidding score).
+is the auction's fit for the deal (BEN's bidding score). CardBot's worlds show every card, and their `weight` is the
+world's share of all the worlds CardBot drew.
 
 ---
 

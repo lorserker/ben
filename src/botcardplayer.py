@@ -392,6 +392,15 @@ class CardPlayer:
 
         return check
 
+    def cardbot_evaluate(self, trick_i, leader_i, current_trick52, tricks52):
+        """Cardbot's worlds for this card, weighted and solved (CardbotEngine.evaluate_play)."""
+        play_check = None
+        cb_cfg = getattr(self.models.cardbot, 'cfg', None)
+        if cb_cfg is None or cb_cfg.play_weight > 0.0:
+            play_check = self.cardbot_play_check(trick_i, leader_i, current_trick52, tricks52)
+        with ModelTimer.time_call('cardbot'):
+            return self.models.cardbot.evaluate_play(self, current_trick52, tricks52, play_check=play_check)
+
     def play_card_cardbot(self, role, trick_i, leader_i, current_trick52, tricks52, players_states, quality, probability_of_occurence, shown_out_suits, play_status):
         """Cardbot as a play engine: its own worlds, scored by BEN as IMPs or matchpoints.
 
@@ -399,12 +408,7 @@ class CardPlayer:
         role 'blend': merged with BEN's own DD result as PIMC is, cardbot weighing cardbot_weight.
         The card is then chosen as after PIMC: claims, NN tie-breaks and carding included.
         """
-        play_check = None
-        cb_cfg = getattr(self.models.cardbot, 'cfg', None)
-        if cb_cfg is None or cb_cfg.play_weight > 0.0:
-            play_check = self.cardbot_play_check(trick_i, leader_i, current_trick52, tricks52)
-        with ModelTimer.time_call('cardbot'):
-            ev = self.models.cardbot.evaluate_play(self, current_trick52, tricks52, play_check=play_check)
+        ev = self.cardbot_evaluate(trick_i, leader_i, current_trick52, tricks52)
         if ev.fallback is not None:
             return ev.fallback
         use_cb_scores = getattr(ev, 'move_scores', None) is not None and self.models.use_real_imp_or_mp

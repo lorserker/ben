@@ -96,6 +96,7 @@ logging.getLogger().setLevel(logging.CRITICAL)
 # Just disables the warnings
 import tensorflow as tf
 from nn.opponents import Opponents
+from cardbot.role import cardbot_role
 from nn.tf_threads import configure_tf_threads
 from systems import Systems, UnknownName, carding_description, apply_play_engine, play_engines, default_engine, ENGINES
 import copy
@@ -109,7 +110,7 @@ import conf
 from ddsolver.ddsrecorder import DDSRecorder
 import numpy as np
 from sample import Sample
-from util import get_play_status, get_singleton, get_possible_cards, calculate_seed
+from util import get_play_status, get_singleton, get_possible_cards, calculate_seed, rollout_worlds
 from claim import Claimer
 
 dealer_enum = {'N': 0, 'E': 1, 'S': 2, 'W': 3}
@@ -328,7 +329,21 @@ def play_api(dealer_i, vuln_ns, vuln_ew, hands, models, sampler, contract, strai
                 rollout_states, bidding_scores, c_hcp, c_shp, quality, probability_of_occurence, lead_scores, play_scores, logical_play_scores, discard_scores, worlds = sampler.init_rollout_states(trick_i, player_i, card_players, played_cards, player_cards_played, shown_out_suits, discards, features["aceking"], current_trick, opening_lead52, auction, card_players[player_i].hand_str, card_players[player_i].public_hand_str, [vuln_ns, vuln_ew], models, card_players[player_i].get_random_generator())
                 assert rollout_states[0].shape[0] > 0, "No samples for DDSolver"
                 if samples_only:
-                    return "samples", rollout_worlds(rollout_states, bidding_scores, player_cards_played52, decl_i), None
+                    if cardbot_role(models, player_i, trick_i) in ("own", "alone"):
+                        # Cardbot plays this card, so BEN drew nothing (rollout_states is an empty placeholder): the
+                        # worlds are cardbot's own. It draws none for a forced card; then BEN's sampler answers.
+                        played52 = [[], [], [], []]
+                        for p in range(4):
+                            played52[(decl_i + p + 1) % 4] += player_cards_played52[p]
+                        for i, c in enumerate(current_trick52):
+                            played52[(decl_i + (leader_i + i) % 4 + 1) % 4].append(c)
+                        ev = card_players[player_i].cardbot_evaluate(trick_i, leader_i, current_trick52, tricks52)
+                        worlds = models.cardbot.sampled_deals(ev, played52)
+                        if worlds:
+                            return "samples", worlds, None
+                        rollout_states, bidding_scores = sampler.init_rollout_states_iterative(trick_i, player_i, card_players, played_cards, player_cards_played, shown_out_suits, discards, features["aceking"], current_trick, opening_lead52, auction, card_players[player_i].hand_str, card_players[player_i].public_hand_str, [vuln_ns, vuln_ew], models, card_players[player_i].get_random_generator())[:2]
+                        assert rollout_states[0].shape[0] > 0, "No samples for DDSolver"
+                    return "samples", rollout_worlds(rollout_states, bidding_scores, player_cards_played52, decl_i, trick_i, current_trick52, leader_i), None
                 
                 card_players[player_i].check_pimc_constraints(trick_i, rollout_states, quality)
 
@@ -1445,25 +1460,6 @@ def play():
         handle_exception(e)
         error_message = "An error occurred: {}".format(str(e))
         return jsonify({"error": error_message}), 400  # HTTP status code 500 for internal server error
-
-def rollout_worlds(rollout_states, weights, player_cards_played52, decl_i):
-    """The sampled worlds of init_rollout_states as original hands N E S W: each seat's cards at the
-    start of this trick (32-card form, x = a card 7 or lower) plus the cards it played before it.
-    rollout_states are by declarer-relative player (0 lefty, 1 dummy, 2 righty, 3 declarer)."""
-    order = "AKQJT98765432"
-    worlds = []
-    for k in range(rollout_states[0].shape[0]):
-        hands = [None] * 4
-        for p in range(4):
-            held = util.hand_to_str(rollout_states[p][k, 0, :32].astype(int)).split(".")
-            for card52 in player_cards_played52[p]:
-                symbol = deck52.decode_card(card52)            # e.g. "SA"
-                held["SHDC".index(symbol[0])] += symbol[1]
-            suits = ["".join(sorted(suit, key=lambda c: order.index(c) if c in order else len(order))) for suit in held]
-            hands[(decl_i + p + 1) % 4] = ".".join(suits)
-        worlds.append((hands, float(weights[k])))
-    return worlds
-
 
 MAX_SAMPLES_PER_REQUEST = 500
 

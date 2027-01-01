@@ -1587,6 +1587,17 @@ class CardbotEngine:
             for k in range(n_rev)
         ]
 
+    @staticmethod
+    def sampled_deals(ev: SimpleNamespace, played52: list[list[int]]) -> list[tuple[list[str], float]]:
+        """The worlds as original hands N E S W with their weights, the likeliest first: what each seat still
+        holds plus the cards it has played (played52, BEN card numbers by seat N E S W). Empty when cardbot
+        drew no worlds (a forced card, or no world that fits)."""
+        if ev.fallback is not None:
+            return []
+        played = [sum(1 << ben_card_to_cb(int(c)) for c in cards) for cards in played52]
+        order = np.argsort(-np.asarray(ev.weights, dtype=np.float64), kind="stable")
+        return [([_mask_to_pbn(int(ev.worlds[k][s]) | played[s]) for s in range(4)], float(ev.weights[k])) for k in order]
+
     def fast_scores_nn(self, ev: SimpleNamespace, n_cards_play: int) -> np.ndarray:
         """Map cardbot's 52-card FastPolicy probabilities onto BEN's n_cards_play (32 or 52) index."""
         use_max = self is not None and self.cfg.pip_pool == "max"

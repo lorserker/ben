@@ -4,6 +4,7 @@ import numpy as np
 import re
 import hashlib
 import json
+import deck52
 
 from typing import NamedTuple, List
 
@@ -54,6 +55,31 @@ def hand_to_str(hand, n_cards=32):
                 s += symbols[j] * int(x[i, j])
         suits.append(s)
     return '.'.join(suits)
+
+def rollout_worlds(rollout_states, weights, player_cards_played52, decl_i, trick_i, current_trick52=(), leader_i=0):
+    """The sampled worlds of init_rollout_states as original hands N E S W: each seat's cards at the
+    start of this trick (32-card form, x = a card 7 or lower) plus the cards it played before it.
+    rollout_states are by declarer-relative player (0 lefty, 1 dummy, 2 righty, 3 declarer), then
+    sample and trick: row 0 is the hand as dealt, row trick_i what is left of it. The cards on the table
+    (current_trick52, from leader_i on) are still in that row, a small one as x: it is shown as itself."""
+    order = "AKQJT98765432"
+    worlds = []
+    for k in range(rollout_states[0].shape[0]):
+        hands = [None] * 4
+        for p in range(4):
+            held = hand_to_str(rollout_states[p][k, trick_i, :32].astype(int)).split(".")
+            for card52 in player_cards_played52[p]:
+                symbol = deck52.decode_card(card52)            # e.g. "SA"
+                held["SHDC".index(symbol[0])] += symbol[1]
+            for i, card52 in enumerate(current_trick52):
+                symbol = deck52.decode_card(card52)
+                suit_i = "SHDC".index(symbol[0])
+                if (leader_i + i) % 4 == p and symbol[1] not in held[suit_i]:
+                    held[suit_i] = held[suit_i].replace("x", symbol[1], 1)
+            suits = ["".join(sorted(suit, key=lambda c: order.index(c) if c in order else len(order))) for suit in held]
+            hands[(decl_i + p + 1) % 4] = ".".join(suits)
+        worlds.append((hands, float(weights[k])))
+    return worlds
 
 def expected_tricks_sd(tricks_softmax):
     t_soft = tricks_softmax.reshape((-1, 14))

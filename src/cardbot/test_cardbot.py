@@ -698,7 +698,7 @@ def test_config_backward_compat_and_v4_defaults() -> None:
 def test_native_v4_engine_end_to_end() -> None:
     import configparser
     from types import SimpleNamespace
-    from cardbot.engine import CardbotConfig, CardbotEngine
+    from cardbot.engine import CardbotConfig, CardbotEngine, _mask_to_pbn
     from cardbot.native import find_library
 
     repo_root = SRC_DIR.parent
@@ -812,6 +812,22 @@ def test_native_v4_engine_end_to_end() -> None:
         assert all(math.isfinite(v) for v in ev4.move_scores.values())
         s32 = eng.fast_scores_nn(ev4, 32)
         assert s32.shape == (32,) and float(s32.max()) > 0.0
+
+        # GET /samples: whole deals, the played cards back in the hands that played them, the likeliest first
+        played52: list[list[int]] = [[], [], [], []]
+        for pos_i, c in enumerate(tricks52[0]):
+            played52[(3 + pos_i) & 3].append(c)
+        deals = eng.sampled_deals(ev4, played52)
+        assert len(deals) == len(ev4.worlds)
+        assert [w for _, w in deals] == sorted((float(w) for w in ev4.weights), reverse=True)
+        for deal, _ in deals:
+            cards = [su + r for hand in deal for su, suit in zip("SHDC", hand.split(".")) for r in suit]
+            assert len(cards) == 52 and len(set(cards)) == 52
+            assert all(len(hand) == 13 + 3 for hand in deal)
+            assert deal[nxt_seat] == _mask_to_pbn(hands[nxt_seat])
+            assert deal[0] == _mask_to_pbn(hands[0])
+    # A forced card: cardbot draws no worlds
+    assert eng.sampled_deals(SimpleNamespace(fallback=object(), dd_solved=None), [[], [], [], []]) == []
 
     # 3. Verify _resolve_model_path_with_tag preserves '@sys' suffix cleanly
     from cardbot.engine import _resolve_model_path_with_tag
