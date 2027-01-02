@@ -23,6 +23,12 @@ rem --- timed phases (epoch seconds -> locale-independent elapsed) -------------
 for /f %%S in ('powershell -NoProfile -Command "[datetimeoffset]::UtcNow.ToUnixTimeSeconds()"') do set "_BUILD0=%%S"
 
 call :phase "assemble.cmd"
+if errorlevel 1 (
+    echo [BuildAll] ERROR: a program failed to build - no release zips made
+    exit /b 1
+)
+rem  The phases below only copy files. Their exit code is robocopy's, where 1-7
+rem  also means success, so it is not checked.
 call :phase "assemble BBA.cmd"
 call :phase "assemble BEN.cmd"
 call :phase "assemble MvsM.cmd"
@@ -60,10 +66,11 @@ for /f %%S in ('powershell -NoProfile -Command "[datetimeoffset]::UtcNow.ToUnixT
 echo.
 echo [TIMING] ######## phase START: %~1 ########
 call "%~1"
+set "_PRC=%errorlevel%"
 for /f %%S in ('powershell -NoProfile -Command "[datetimeoffset]::UtcNow.ToUnixTimeSeconds()"') do set "_P1=%%S"
 set /a "_PEL=_P1-_P0"
 echo [TIMING] ######## phase DONE : %~1  in %_PEL%s ########
-goto :eof
+exit /b %_PRC%
 
 :zip_folder
 if not exist "%~1\" (

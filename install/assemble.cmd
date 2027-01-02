@@ -7,18 +7,19 @@ rem  so every spec is built exactly once per BuildAll. Each freeze is wrapped by
 rem  the :build subroutine which prints wall-clock seconds so you can see which
 rem  step is slow (the TensorFlow exes dominate; Defender scanning their binaries
 rem  is the usual culprit - exclude the env + build/dist dirs to speed it up).
+rem  A failed freeze stops the build: exits 1, and nothing is assembled.
 rem ============================================================================
 
 for /f %%S in ('powershell -NoProfile -Command "[datetimeoffset]::UtcNow.ToUnixTimeSeconds()"') do set "_ALL0=%%S"
 
-call :build table_manager_client.spec
-call :build game.spec
-call :build gameapi.spec
-call :build gameserver.spec
-call :build appserver.spec
-call :build TMCGui.spec
-call :build BENGui.spec
-call :build BEN.spec
+call :build table_manager_client.spec || exit /b 1
+call :build game.spec || exit /b 1
+call :build gameapi.spec || exit /b 1
+call :build gameserver.spec || exit /b 1
+call :build appserver.spec || exit /b 1
+call :build TMCGui.spec || exit /b 1
+call :build BENGui.spec || exit /b 1
+call :build BEN.spec || exit /b 1
 
 for /f %%S in ('powershell -NoProfile -Command "[datetimeoffset]::UtcNow.ToUnixTimeSeconds()"') do set "_ALL1=%%S"
 set /a "_ALLEL=_ALL1-_ALL0"
@@ -42,7 +43,7 @@ robocopy ..\src\nn "BENAll\nn" *tf2.py* keras_compat.py
 robocopy ..\bin "BENAll\bin" /E
 copy ..\src\ben.ico "BENAll"
 copy ..\src\logo.png "BENAll"
-goto :eof
+exit /b 0
 
 :build
 rem  %1 = spec file. Times the PyInstaller freeze and prints elapsed seconds.
@@ -54,4 +55,8 @@ set "_RC=!errorlevel!"
 for /f %%S in ('powershell -NoProfile -Command "[datetimeoffset]::UtcNow.ToUnixTimeSeconds()"') do set "_T1=%%S"
 set /a "_EL=_T1-_T0"
 echo [TIMING] ^<^<^< %~1 took !_EL!s  (exit !_RC!)
-goto :eof
+if not "!_RC!"=="0" (
+    echo [assemble] ERROR: building %~1 failed - see the output above
+    exit /b 1
+)
+exit /b 0
