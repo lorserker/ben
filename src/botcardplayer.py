@@ -1201,7 +1201,6 @@ class CardPlayer:
             current_card = card52
             current_insta_score = insta_score
 
-        valid_bidding_samples = np.sum(bidding_scores >= self.sampler.bidding_threshold_sampling)
         if self.models.use_real_imp_or_mp:
             if self.models.matchpoint:
                 candidate_cards = sorted(enumerate(candidate_cards), key=lambda x: (x[1].expected_score_mp, x[1].expected_tricks_dd, x[1].insta_score, -x[0]), reverse=True)
@@ -1215,40 +1214,19 @@ class CardPlayer:
             # Now we will select the card to play
             # We have 3 factors, and they could all be right, so we remove most of the decimals
             # We should probably also consider bidding_scores in this 
-            # If we have bad quality of samples we should probably just use the neural network
-            if valid_bidding_samples >= 0:
-                if self.models.matchpoint:
-                    #for i in range(len(candidate_cards)):
-                    #    print(candidate_cards[i].card, candidate_cards[i].insta_score, int(candidate_cards[i].expected_tricks_dd* 10) / 10, candidate_cards[i].p_make_contract, candidate_cards[i].expected_score_dd, int(candidate_cards[i].expected_tricks_dd * 10) / 10)
-                    candidate_cards = sorted(enumerate(candidate_cards), key=lambda x: (round(x[1].expected_score_dd, 0), round(5*x[1].p_make_contract, 1), round(x[1].insta_score, 3), -x[0]), reverse=True)
-                    who = "NN-MP"
-                    #print("Who", who)
-                else:
-                    candidate_cards = sorted(enumerate(candidate_cards), key=lambda x: (round(5*x[1].p_make_contract, 1), int(x[1].expected_tricks_dd * 1000) / 1000, round(x[1].expected_score_dd, 0), round(x[1].insta_score, 3), -x[0]), reverse=True)
-                    who = "NN-Make"
-                    #print("Who", who)
-                candidate_cards = [card for _, card in candidate_cards]
-                # for i in range(len(candidate_cards)):
-                #     print(candidate_cards[i].card, candidate_cards[i].insta_score, int(candidate_cards[i].expected_tricks_dd* 10) / 10, round(5*candidate_cards[i].p_make_contract,1), round(candidate_cards[i].expected_score_dd,0))
+            if self.models.matchpoint:
+                #for i in range(len(candidate_cards)):
+                #    print(candidate_cards[i].card, candidate_cards[i].insta_score, int(candidate_cards[i].expected_tricks_dd* 10) / 10, candidate_cards[i].p_make_contract, candidate_cards[i].expected_score_dd, int(candidate_cards[i].expected_tricks_dd * 10) / 10)
+                candidate_cards = sorted(enumerate(candidate_cards), key=lambda x: (round(x[1].expected_score_dd, 0), round(5*x[1].p_make_contract, 1), round(x[1].insta_score, 3), -x[0]), reverse=True)
+                who = "NN-MP"
+                #print("Who", who)
             else:
-                if self.models.use_biddingquality_in_eval:
-                    candidate_cards = sorted(enumerate(candidate_cards), key=lambda x: ( round(x[1].insta_score, 3), round(5*x[1].p_make_contract, 1), int(x[1].expected_tricks_dd * 1900) / 1900, -x[0]), reverse=True)
-                    candidate_cards = [card for _, card in candidate_cards]
-                    candidate_cards2 = sorted(enumerate(candidate_cards), key=lambda x: (round(x[1].expected_score_dd, 0), round(x[1].insta_score, 3), int(x[1].expected_tricks_dd * 1090) / 1090, -x[0]), reverse=True)
-                    candidate_cards2 = [card for _, card in candidate_cards2]
-                    if candidate_cards[0].expected_score_dd < 0 and candidate_cards2[0].expected_score_dd:
-                        candidate_cards = candidate_cards2
-                    who = "DD"
-                else:
-                    if self.models.matchpoint:
-                        candidate_cards = sorted(enumerate(candidate_cards), key=lambda x: (round(x[1].expected_score_dd, 0), round(5*x[1].p_make_contract, 1), round(x[1].insta_score, 3), -x[0]), reverse=True)
-                        who = "MP-Make"
-                        #print("Who", who)
-                    else:
-                        candidate_cards = sorted(enumerate(candidate_cards), key=lambda x: (round(5*x[1].p_make_contract, 1), round(x[1].insta_score, 3), int(x[1].expected_tricks_dd * 1009) / 1090, -x[0]), reverse=True)
-                        who = "Make"
-                        #print("Who", who)
-                    candidate_cards = [card for _, card in candidate_cards]
+                candidate_cards = sorted(enumerate(candidate_cards), key=lambda x: (round(5*x[1].p_make_contract, 1), int(x[1].expected_tricks_dd * 1000) / 1000, round(x[1].expected_score_dd, 0), round(x[1].insta_score, 3), -x[0]), reverse=True)
+                who = "NN-Make"
+                #print("Who", who)
+            candidate_cards = [card for _, card in candidate_cards]
+            # for i in range(len(candidate_cards)):
+            #     print(candidate_cards[i].card, candidate_cards[i].insta_score, int(candidate_cards[i].expected_tricks_dd* 10) / 10, round(5*candidate_cards[i].p_make_contract,1), round(candidate_cards[i].expected_score_dd,0))
 
         candidate_cards = self.prefer_losing_trick_now(trick_i, leader_i, current_trick, play_status, candidate_cards, card_dd)
 

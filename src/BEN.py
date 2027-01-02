@@ -54,7 +54,7 @@ class BridgeApp:
                 "ben.ico"))
         except Exception:
             pass
-        self.root.title("Bridge with BEN. 0.9.0.12")
+        self.root.title("Bridge with BEN. 0.9.0.13")
         self.root.geometry("1000x1000")
 
         # Center the window
@@ -398,7 +398,7 @@ class BridgeApp:
             self.play_button.config(state="disabled", bg="red", fg="black")
 
     def on_about(self):
-        messagebox.showinfo("About", "Play with BEN. Version 0.9.0.12")
+        messagebox.showinfo("About", "Play with BEN. Version 0.9.0.13")
 
     def terminate(self, signum, frame):
         """

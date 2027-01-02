@@ -5,6 +5,11 @@ import numpy as np
 from collections.abc import Sequence
 from itertools import combinations
 from math import comb
+from util import calculate_seed
+
+def _position_rng(*position):
+    """Random draws seeded by the position, so the same question always gets the same answer."""
+    return random.Random(calculate_seed(repr(position)))
 
 class Claimer:
 
@@ -122,7 +127,8 @@ class Claimer:
         n_possible_samples = min(n_samples, len(card_combinations))
 
         # Select unique samples without replacement
-        unique_combinations = random.sample(card_combinations, n_possible_samples)
+        rng = _position_rng(strain_i, player_i, hands[0], hands[index_for_dummy], [int(c) for c in used_cards])
+        unique_combinations = rng.sample(card_combinations, n_possible_samples)
 
         for combination in unique_combinations:
 
@@ -222,7 +228,8 @@ class Claimer:
             print(f"Claimapi: Cards for player RHO {n_cards} {hidden_hand_indexes} {seen_hand_indexes}")
         # The claim must hold whatever the hidden cards are, so check every split
         # when there are few enough, otherwise n_samples distinct random splits.
-        for chosen in _hidden_splits(hidden_cards, n_cards, n_samples):
+        rng = _position_rng(strain_i, player_i, [hands[i] for i in seen_hand_indexes], [int(c) for c in current_trick])
+        for chosen in _hidden_splits(hidden_cards, n_cards, n_samples, rng):
             remaining = [card for card in hidden_cards if card not in chosen]
             hands[hidden_hand_indexes[1]] = deck52.deal_to_str(_hand_from_cards(52, list(chosen)))
             hands[hidden_hand_indexes[0]] = deck52.deal_to_str(_hand_from_cards(52, remaining))
@@ -260,8 +267,9 @@ class Claimer:
         hands[seen_hand_indexes[0]] = deck52.deal_to_str(hands52[seen_hand_indexes[0]])
         hands[seen_hand_indexes[1]] = deck52.deal_to_str(hands52[seen_hand_indexes[1]])
 
+        rng = _position_rng(strain_i, player_i, hands_pbn)
         for i in range(n_samples):
-            np.random.shuffle(hidden_cards)
+            rng.shuffle(hidden_cards)
             
             n_cards = len(hidden_cards) // 2
             hands[hidden_hand_indexes[0]] = deck52.deal_to_str(_hand_from_cards(52, hidden_cards[:n_cards]))
@@ -295,14 +303,14 @@ class Claimer:
 
 CLAIM_MAX_EXHAUSTIVE_SPLITS = 500
 
-def _hidden_splits(hidden_cards, n_cards, n_samples):
+def _hidden_splits(hidden_cards, n_cards, n_samples, rng):
     """Ways to give n_cards of hidden_cards to one hidden hand: all of them when
     there are at most CLAIM_MAX_EXHAUSTIVE_SPLITS, else n_samples distinct ones."""
     if comb(len(hidden_cards), n_cards) <= max(CLAIM_MAX_EXHAUSTIVE_SPLITS, n_samples):
         return list(combinations(hidden_cards, n_cards))
     splits = set()
     while len(splits) < n_samples:
-        splits.add(tuple(sorted(random.sample(hidden_cards, n_cards))))
+        splits.add(tuple(sorted(rng.sample(hidden_cards, n_cards))))
     return list(splits)
 
 class _Combinations(Sequence):

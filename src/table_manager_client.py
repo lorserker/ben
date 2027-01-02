@@ -79,7 +79,7 @@ import gc
 import faulthandler
 faulthandler.enable()
 
-version = '0.9.0.12'
+version = '0.9.0.13'
 init()
 
 SEATS = ['North', 'East', 'South', 'West']
